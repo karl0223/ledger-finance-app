@@ -17,7 +17,7 @@ import * as Lock from './lockEngine.js';
 import * as Automation from './automationEngine.js';
 
 const { formatMoney, formatCompact, formatDate, escapeHtml, uid, todayISO, nowTime, relativeTime, daysUntil,
-  WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel } = Utils;
+  WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel, addMonths } = Utils;
 const { loadState, getState, persist } = Storage;
 
 /* ============================================================
@@ -2236,6 +2236,7 @@ function handleAction(action, id, el) {
 
     // Debts
     case 'add-debt': openDebtForm(); break;
+    case 'open-payoff-planner': openDebtPayoffPlanner(); break;
     case 'save-debt': saveDebtFromForm(id || null); break;
     case 'pay-debt-menu': openPayDebtForm(id); break;
     case 'adjust-debt-balance': openAdjustDebtBalanceForm(id); break;
@@ -2621,10 +2622,14 @@ function wireWalletDragSort() {
 function renderDebts() {
   const debts = Debts.getDebts();
   const total = Debts.totalDebtBalance();
+  const activeCount = debts.filter(d => d.balance > 0).length;
   return `
   <div class="page-head">
     <div><h1>Debts</h1><p>${debts.length} debt${debts.length===1?'':'s'} tracked · ${formatMoney(total)} remaining across all of them</p></div>
-    <div class="page-head-actions"><button class="btn btn-primary" data-action="add-debt"><i class="fa-solid fa-plus"></i> New Debt</button></div>
+    <div class="page-head-actions">
+      ${activeCount >= 1 ? `<button class="btn btn-secondary" data-action="open-payoff-planner"><i class="fa-solid fa-route"></i> Payoff Planner</button>` : ''}
+      <button class="btn btn-primary" data-action="add-debt"><i class="fa-solid fa-plus"></i> New Debt</button>
+    </div>
   </div>
   <div class="grid grid-2">
     ${debts.length ? debts.map(debtCardHtml).join('') : `<div style="grid-column:1/-1;">${emptyState('fa-solid fa-hand-holding-dollar','No debts tracked yet','Add a credit card, loan, or anything you are paying down over time.')}</div>`}
@@ -2841,6 +2846,81 @@ function openDebtHistoryModal(id) {
     </tbody></table></div>
   `;
   openModal(`${escapeHtml(d.name)} — Payment & Adjustment History`, body, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`, { size: 'modal-lg' });
+}
+
+/* ---- Debt Payoff Strategy Planner ---- */
+let payoffPlannerState = { strategy: 'avalanche', extra: 0 };
+
+function openDebtPayoffPlanner() {
+  const doOpen = () => {
+    openModal('Debt Payoff Strategy Planner', `<div id="payoffPlannerBody"></div>`, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`, { size: 'modal-lg' });
+    renderPayoffPlannerBody();
+  };
+  if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
+}
+
+function renderPayoffPlannerBody() {
+  const debts = Debts.getDebts().filter(d => d.balance > 0);
+  const wrap = document.getElementById('payoffPlannerBody');
+  if (!wrap) return;
+  const prevExtraInput = document.getElementById('payoffExtraInput');
+  const hadFocus = prevExtraInput && document.activeElement === prevExtraInput;
+  if (!debts.length) {
+    wrap.innerHTML = emptyState('fa-solid fa-route', 'No active debts', 'Once you have a debt with a remaining balance, plan its payoff here.');
+    return;
+  }
+  const sameApr = debts.every(d => d.apr === debts[0].apr);
+  const plan = Debts.payoffPlan(payoffPlannerState.strategy, payoffPlannerState.extra, debts);
+  const debtsByPayoff = [...plan.debtResults].sort((a, b) => (a.payoffMonth ?? Infinity) - (b.payoffMonth ?? Infinity));
+
+  wrap.innerHTML = `
+    <p class="form-hint" style="margin-bottom:14px;">Compare strategies for paying off multiple debts together. Each keeps your total monthly payment (minimums + any extra) constant — as a debt gets paid off, its minimum payment redirects to the next one instead of just disappearing.</p>
+    <div class="form-row" style="margin-bottom:16px;">
+      <div class="form-group">
+        <label class="form-label">Strategy</label>
+        <div class="strategy-toggle">
+          <button type="button" class="strategy-opt ${payoffPlannerState.strategy==='avalanche'?'active':''}" data-strategy="avalanche"><i class="fa-solid fa-percent"></i> Avalanche <span>Highest APR first — minimizes interest</span></button>
+          <button type="button" class="strategy-opt ${payoffPlannerState.strategy==='snowball'?'active':''}" data-strategy="snowball"><i class="fa-solid fa-snowflake"></i> Snowball <span>Smallest balance first — quick wins</span></button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Extra Monthly Payment <span class="text-low">(on top of minimums)</span></label>
+        <input class="form-input" id="payoffExtraInput" type="number" step="10" min="0" value="${payoffPlannerState.extra}">
+      </div>
+    </div>
+    ${!plan.feasible ? `
+      <div class="card" style="border-color:rgba(232,93,93,0.3);"><p class="form-hint" style="color:var(--coral);margin:0;">At this payment level, one or more debts won't ever be paid off — interest is outpacing what you're putting toward it. Try adding more to Extra Monthly Payment.</p></div>
+    ` : `
+      <div class="grid grid-3" style="margin-bottom:18px;">
+        <div class="stat-card accent-mint"><div class="stat-label">Debt-Free In</div><div class="stat-value">${plan.months} mo${plan.months===1?'':'s'}</div>${plan.monthsSaved > 0 ? `<div class="text-positive" style="font-size:11px;margin-top:4px;">${plan.monthsSaved} mo${plan.monthsSaved===1?'':'s'} faster than minimums alone</div>` : ''}</div>
+        <div class="stat-card accent-coral"><div class="stat-label">Total Interest Paid</div><div class="stat-value mono">${formatMoney(plan.totalInterest)}</div>${plan.interestSaved > 0 ? `<div class="text-positive" style="font-size:11px;margin-top:4px;">${formatMoney(plan.interestSaved)} saved vs. minimums alone</div>` : ''}</div>
+        <div class="stat-card accent-gold"><div class="stat-label">Total Paid</div><div class="stat-value mono">${formatMoney(plan.totalPaid)}</div></div>
+      </div>
+      ${sameApr && debts.length > 1 ? `<p class="form-hint" style="margin-bottom:12px;">All your debts have the same APR, so Avalanche and Snowball will pay off debts in the same order here — the difference only shows up when interest rates vary.</p>` : ''}
+      <div class="card" style="padding:14px;">
+        <div class="form-label" style="margin-bottom:10px;">Payoff Order</div>
+        ${debtsByPayoff.map((d, i) => `
+          <div class="payoff-order-row">
+            <div class="por-rank">${i + 1}</div>
+            <div class="por-name">${escapeHtml(d.name)}</div>
+            <div class="por-month">${d.payoffMonth ? `Paid off in <strong>${d.payoffMonth}</strong> mo${d.payoffMonth===1?'':'s'} <span class="text-low">(~${formatDate(addMonths(todayISO(), d.payoffMonth))})</span>` : '—'}</div>
+          </div>
+        `).join('')}
+      </div>
+    `}
+  `;
+  document.querySelectorAll('.strategy-opt').forEach(btn => btn.addEventListener('click', () => {
+    payoffPlannerState.strategy = btn.dataset.strategy;
+    renderPayoffPlannerBody();
+  }));
+  const extraInput = document.getElementById('payoffExtraInput');
+  if (extraInput) {
+    extraInput.addEventListener('input', Utils.debounce(() => {
+      payoffPlannerState.extra = Math.max(0, Number(extraInput.value) || 0);
+      renderPayoffPlannerBody();
+    }, 300));
+    if (hadFocus) { extraInput.focus(); const v = extraInput.value; extraInput.value = ''; extraInput.value = v; }
+  }
 }
 
 /* ============================================================

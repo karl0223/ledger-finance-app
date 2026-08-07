@@ -439,3 +439,28 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 .rc-meta { font-size: 11px; color: var(--text-low); margin-top: 2px; }
 .rc-amount { font-size: 14px; font-weight: 700; flex-shrink: 0; }
 .rc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* ---- Debt Payoff Planner ---- */
+.strategy-toggle { display: flex; flex-direction: column; gap: 8px; }
+.strategy-opt {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 10px 14px; border-radius: var(--r-md); border: 1px solid var(--border-subtle);
+  background: var(--bg-2); color: var(--text-hi); cursor: pointer; text-align: left;
+  font-family: var(--font-display); font-size: 13px; font-weight: 600;
+  transition: all var(--dur-fast) var(--ease);
+}
+.strategy-opt i { margin-right: 6px; color: var(--text-low); }
+.strategy-opt span { font-family: var(--font-body); font-weight: 400; font-size: 11px; color: var(--text-low); }
+.strategy-opt:hover { border-color: var(--border); }
+.strategy-opt.active { border-color: var(--mint); background: var(--mint-dim); color: var(--mint); }
+.strategy-opt.active i { color: var(--mint); }
+.strategy-opt.active span { color: var(--mint); opacity: 0.8; }
+.payoff-order-row { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
+.payoff-order-row:last-child { border-bottom: none; }
+.por-rank {
+  width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+  background: var(--bg-3); color: var(--text-mid); font-family: var(--font-display); font-weight: 700; font-size: 11px;
+  display: flex; align-items: center; justify-content: center;
+}
+.por-name { font-weight: 600; font-size: 13px; flex: 1 1 140px; min-width: 0; }
+.por-month { font-size: 12px; color: var(--text-mid); }
