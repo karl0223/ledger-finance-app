@@ -11,6 +11,7 @@ export function getTransactions(filters = {}) {
   if (filters.type) list = list.filter(t => t.type === filters.type);
   if (filters.category) list = list.filter(t => t.category === filters.category);
   if (filters.status) list = list.filter(t => t.status === filters.status);
+  if (filters.flagged) list = list.filter(t => t.flagged);
   if (filters.from) list = list.filter(t => t.date >= filters.from);
   if (filters.to) list = list.filter(t => t.date <= filters.to);
   if (filters.query) {
@@ -67,6 +68,7 @@ export function createTransaction(data) {
     receiptName: data.receiptName || '',
     paymentMethod: data.paymentMethod || 'Cash',
     status: data.status || 'Cleared',
+    flagged: !!data.flagged,
     billId: data.billId || null,
     debtId: data.debtId || null,
     date: data.date || todayISO(),

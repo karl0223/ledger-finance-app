@@ -27,7 +27,8 @@ function emptyState() {
     debts: [],
     categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
     walletTypes: [...DEFAULT_WALLET_TYPES],
-    rules: [], // automation rules: { id, category, walletId }
+    rules: [], // simple category → default wallet suggestions: { id, category, walletId }
+    automationRules: [], // conditional automation rules: { id, name, enabled, matchType, conditions[], actions[] }
     notifications: [],
     settings: defaultSettings(),
   };

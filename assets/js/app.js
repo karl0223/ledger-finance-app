@@ -13,6 +13,8 @@ import * as Analytics from './analytics.js';
 import * as Charts from './charts.js';
 import * as Reports from './reportEngine.js';
 import * as Settings from './settings.js';
+import * as Lock from './lockEngine.js';
+import * as Automation from './automationEngine.js';
 
 const { formatMoney, formatCompact, formatDate, escapeHtml, uid, todayISO, nowTime, relativeTime, daysUntil,
   WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel } = Utils;
@@ -32,10 +34,19 @@ document.addEventListener('DOMContentLoaded', boot);
 /** Entry point: decide whether we need a profile picker/creator, or can go
  *  straight into the app because a valid active profile already exists. */
 function boot() {
+  wireAppShell();
+  wireIdleLock();
+  if (Lock.isLockEnabled()) {
+    showLockGate(afterUnlock);
+  } else {
+    afterUnlock();
+  }
+}
+
+function afterUnlock() {
   const activeId = Storage.getActiveProfileId();
   const profiles = Storage.getProfiles();
   const active = profiles.find(p => p.id === activeId);
-  wireAppShell();
   if (!active) {
     showProfileGate(profiles.length ? 'pick' : 'create');
     return;
@@ -148,6 +159,7 @@ function wireSidebar() {
       ...(profile ? [{ icon: 'fa-solid fa-user', label: profile.name, onClick: () => {} }, { divider: true }] : []),
       { icon: 'fa-solid fa-people-arrows', label: 'Switch Profile', onClick: withClose(() => openSwitchProfile()) },
       { icon: 'fa-solid fa-sliders', label: 'Manage Profiles', onClick: withClose(() => openManageProfilesModal()) },
+      ...(Lock.isLockEnabled() ? [{ divider: true }, { icon: 'fa-solid fa-lock', label: 'Lock Now', onClick: withClose(() => lockNow()) }] : []),
     ]);
   });
 }
@@ -737,7 +749,8 @@ function renderTransactions() {
       <option value="">All Wallets</option>
       ${Wallets.getWallets().map(w => `<option value="${w.id}" ${f.walletId===w.id?'selected':''}>${w.name}</option>`).join('')}
     </select>
-    ${(f.query||f.type||f.category||f.walletId) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    ${(f.query||f.type||f.category||f.walletId||f.flagged) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -759,7 +772,7 @@ function txTableRow(t) {
   return `
   <tr>
     <td class="text-mid">${formatDate(t.date)}</td>
-    <td><strong>${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}</td>
+    <td><strong>${t.flagged ? '<i class="fa-solid fa-flag" style="color:var(--gold);font-size:11px;margin-right:5px;" title="Flagged for review"></i>' : ''}${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}</td>
     <td>${t.category ? `<span class="badge badge-neutral">${escapeHtml(t.category)}</span>` : '—'}</td>
     <td>${walletChip(wallet)}${toWallet ? ' → ' + walletChip(toWallet) : ''}</td>
     <td><span class="badge ${badgeClassForType(t.type)}"><i class="${meta.icon}"></i> ${cap(t.type)}</span></td>
@@ -899,8 +912,18 @@ function saveTxFromForm(id) {
   if (!data.amount || Number(data.amount) <= 0) { toast('Please enter a valid amount.', 'error'); return; }
   if (!data.walletId) { toast('Please select a wallet.', 'error'); return; }
   if (data.type === 'transfer' && data.walletId === data.toWalletId) { toast('Source and destination wallets must differ.', 'error'); return; }
-  if (id) { Txns.updateTransaction(id, data); toast('Transaction updated.', 'success'); }
-  else { Txns.createTransaction(data); toast('Transaction added.', 'success'); }
+  if (id) {
+    Txns.updateTransaction(id, data);
+    toast('Transaction updated.', 'success');
+  } else {
+    // Automation rules only run on new transactions — applying them on
+    // every edit too would silently re-force fields the user just
+    // deliberately changed, which is the opposite of what editing means.
+    const ruled = Automation.applyRules(data);
+    Object.assign(data, { category: ruled.category, walletId: ruled.walletId, tags: ruled.tags, flagged: ruled.flagged });
+    Txns.createTransaction(data);
+    toast(ruled.appliedRuleNames.length ? `Transaction added. Rule applied: ${ruled.appliedRuleNames.join(', ')}.` : 'Transaction added.', 'success');
+  }
   closeModal();
   rerender();
 }
@@ -1614,6 +1637,7 @@ function renderSettings() {
   <div class="page-head"><div><h1>Settings</h1><p>Configure your preferences, categories, and data.</p></div></div>
   <div class="tabs" id="settingsTabs">
     <div class="tab-item active" data-tab="general">General</div>
+    <div class="tab-item" data-tab="security">Security</div>
     <div class="tab-item" data-tab="categories">Categories</div>
     <div class="tab-item" data-tab="walletTypes">Wallet Types</div>
     <div class="tab-item" data-tab="automation">Automation Rules</div>
@@ -1649,6 +1673,51 @@ function settingsGeneralPanel(s) {
     <button class="btn btn-primary" id="saveGeneralSettingsBtn" style="margin-top:10px;"><i class="fa-solid fa-check"></i> Save Settings</button>
   </div>`;
 }
+
+function settingsSecurityPanel() {
+  const cfg = Lock.getLockConfig();
+  const bioSupported = Lock.webAuthnSupported();
+  if (!Lock.cryptoAvailable()) {
+    return `
+    <div class="card" style="max-width:640px;">
+      <div class="form-toggle-row">
+        <div><span class="form-label" style="margin:0;">App Lock</span><div class="form-hint">Require a PIN to open the app on this device</div></div>
+        <label class="switch"><input type="checkbox" disabled></label>
+      </div>
+      <p class="form-hint" style="margin-top:8px;color:var(--coral);">App Lock needs a secure connection (HTTPS, or a local server like <code>localhost</code>) to hash your PIN — it can't run when this file is opened directly from disk. Serve the app over HTTP(S) to enable this.</p>
+    </div>`;
+  }
+  return `
+  <div class="card" style="max-width:640px;">
+    <div class="form-toggle-row">
+      <div><span class="form-label" style="margin:0;">App Lock</span><div class="form-hint">Require a PIN to open the app on this device</div></div>
+      <label class="switch"><input type="checkbox" id="setLockEnabled" ${cfg.enabled ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    ${cfg.enabled ? `
+    <div class="form-row" style="margin-top:14px;">
+      <div class="form-group">
+        <label class="form-label">Auto-Lock After</label>
+        <select class="form-select" id="setAutoLockMinutes">
+          ${[1,2,5,10,15,30,0].map(m => `<option value="${m}" ${cfg.autoLockMinutes===m?'selected':''}>${m === 0 ? 'Never (manual only)' : m + ' minute' + (m>1?'s':'') + ' idle'}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="form-toggle-row" style="margin-top:4px;">
+      <div>
+        <span class="form-label" style="margin:0;">Change PIN</span>
+        <div class="form-hint">Update your 4-digit unlock PIN</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" id="changePinBtn"><i class="fa-solid fa-key"></i> Change</button>
+    </div>
+    ${bioSupported ? `
+    <div class="form-toggle-row">
+      <div><span class="form-label" style="margin:0;">Biometric Unlock</span><div class="form-hint">Use Face/Touch ID or your device's biometrics as a shortcut — PIN always works as backup</div></div>
+      <label class="switch"><input type="checkbox" id="setBiometricEnabled" ${Lock.isBiometricEnabled() ? 'checked' : ''}><span class="slider"></span></label>
+    </div>` : `<p class="form-hint">Biometric unlock isn't available on this device/browser.</p>`}
+    <button class="btn btn-ghost" id="turnOffLockBtn" style="margin-top:10px;color:var(--coral);"><i class="fa-solid fa-lock-open"></i> Turn Off App Lock</button>
+    ` : `<p class="form-hint" style="margin-top:8px;">When enabled, you'll need a PIN to open the app, and it'll auto-lock again after a period of inactivity.</p>`}
+  </div>`;
+}
 function settingsCategoriesPanel() {
   return `
   <div class="card" style="max-width:720px;">
@@ -1670,9 +1739,10 @@ function settingsWalletTypesPanel() {
 function settingsAutomationPanel() {
   const rules = Txns.getRules();
   const wallets = Wallets.getWallets({ includeArchived: false });
+  const autoRules = Automation.getRules();
   return `
-  <div class="card" style="max-width:640px;">
-    <div class="card-title-row"><h3 style="font-size:14px;">Automation Rules</h3></div>
+  <div class="card" style="max-width:700px;margin-bottom:18px;">
+    <div class="card-title-row"><h3 style="font-size:14px;">Default Wallets by Category</h3></div>
     <p class="form-hint" style="margin-bottom:14px;">When adding a transaction under a matching category, the wallet below is auto-suggested.</p>
     ${rules.length ? rules.map(r => `
       <div class="form-row" style="grid-template-columns:1fr 1fr auto;align-items:center;margin-bottom:10px;">
@@ -1685,7 +1755,209 @@ function settingsAutomationPanel() {
       <select class="form-select" id="newRuleWallet">${wallets.map(w=>`<option value="${w.id}">${w.name}</option>`).join('')}</select>
     </div>
     <button class="btn btn-secondary" id="addRuleBtn" style="margin-top:10px;"><i class="fa-solid fa-plus"></i> Add Rule</button>
+  </div>
+
+  <div class="card" style="max-width:700px;">
+    <div class="card-title-row">
+      <h3 style="font-size:14px;">Automation Rules</h3>
+      <button class="btn btn-ghost btn-sm" id="runRulesOnExistingBtn" ${autoRules.length ? '' : 'disabled'}><i class="fa-solid fa-rotate"></i> Run on Existing</button>
+    </div>
+    <p class="form-hint" style="margin-bottom:14px;">Automatically set a category, wallet, tag, or review flag on new transactions that match conditions you define — e.g. "If merchant contains Netflix, set category to Subscriptions." Rules run in order on new transactions only; use "Run on Existing" to apply them retroactively.</p>
+    <div id="automationRulesList">
+      ${autoRules.length ? autoRules.map(automationRuleCardHtml).join('') : emptyState('fa-solid fa-robot', 'No automation rules yet', 'Add one below to start automating categorization.')}
+    </div>
+    <button class="btn btn-secondary" id="addAutomationRuleBtn" style="margin-top:12px;"><i class="fa-solid fa-plus"></i> Add Rule</button>
   </div>`;
+}
+
+function automationRuleCardHtml(rule) {
+  const condSummary = rule.conditions.map(c => {
+    const field = Automation.FIELDS.find(f => f.key === c.field)?.label || c.field;
+    const opType = Automation.FIELDS.find(f => f.key === c.field)?.type || 'text';
+    const op = (Automation.OPERATORS[opType] || Automation.OPERATORS.text).find(o => o.key === c.operator)?.label || c.operator;
+    return `${field} ${op} "${c.value}"`;
+  }).join(rule.matchType === 'any' ? ' OR ' : ' AND ');
+  const actionSummary = rule.actions.map(a => {
+    const label = Automation.ACTION_TYPES.find(t => t.key === a.type)?.label || a.type;
+    if (a.type === 'setWallet') { const w = Wallets.getWallet(a.value); return `${label} ${w ? w.name : '—'}`; }
+    return a.value ? `${label} "${a.value}"` : label;
+  }).join(', ');
+  return `
+  <div class="automation-rule-card ${rule.enabled ? '' : 'disabled'}">
+    <div class="automation-rule-top">
+      <div style="min-width:0;">
+        <div class="automation-rule-name">${escapeHtml(rule.name)}</div>
+        <div class="automation-rule-summary">If ${escapeHtml(condSummary)} \u2192 ${escapeHtml(actionSummary)}</div>
+      </div>
+      <div class="automation-rule-controls">
+        <label class="switch"><input type="checkbox" class="toggle-automation-rule" data-id="${rule.id}" ${rule.enabled ? 'checked' : ''}><span class="slider"></span></label>
+        <button class="icon-btn btn-icon-only" data-action="edit-automation-rule" data-id="${rule.id}"><i class="fa-solid fa-pen" style="font-size:11px;"></i></button>
+        <button class="icon-btn btn-icon-only" data-action="delete-automation-rule" data-id="${rule.id}"><i class="fa-solid fa-trash" style="font-size:11px;"></i></button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function rerenderAutomationPanel() {
+  document.getElementById('settingsPanel').innerHTML = settingsAutomationPanel();
+  wireSettingsPanel('automation');
+}
+
+/* ---- Automation rule builder modal ---- */
+let ruleDraft = null;
+
+function openAutomationRuleForm(existing = null) {
+  ruleDraft = existing
+    ? JSON.parse(JSON.stringify(existing))
+    : { name: '', matchType: 'all', conditions: [{ field: 'title', operator: 'contains', value: '' }], actions: [{ type: 'setCategory', value: '' }] };
+  const doOpen = () => {
+    openModal(existing ? 'Edit Rule' : 'New Automation Rule', `
+      <div class="form-group"><label class="form-label">Rule Name</label><input class="form-input" id="ruleNameInput" placeholder="e.g. Netflix \u2192 Subscriptions" value="${escapeHtml(ruleDraft.name)}"></div>
+      <div class="form-group">
+        <label class="form-label">Match</label>
+        <select class="form-select" id="ruleMatchType" style="max-width:240px;">
+          <option value="all" ${ruleDraft.matchType === 'all' ? 'selected' : ''}>ALL conditions (AND)</option>
+          <option value="any" ${ruleDraft.matchType === 'any' ? 'selected' : ''}>ANY condition (OR)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">If\u2026</label>
+        <div id="ruleConditionsList"></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="addConditionBtn" style="margin-top:6px;"><i class="fa-solid fa-plus"></i> Add Condition</button>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Then\u2026</label>
+        <div id="ruleActionsList"></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="addActionBtn" style="margin-top:6px;"><i class="fa-solid fa-plus"></i> Add Action</button>
+      </div>
+    `, `
+      <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+      <button class="btn btn-primary" id="saveRuleBtn"><i class="fa-solid fa-check"></i> ${existing ? 'Save' : 'Create Rule'}</button>
+    `, { size: 'modal-lg' });
+    renderRuleConditions();
+    renderRuleActions();
+    document.getElementById('addConditionBtn').addEventListener('click', () => {
+      ruleDraft.conditions.push({ field: 'title', operator: 'contains', value: '' });
+      renderRuleConditions();
+    });
+    document.getElementById('addActionBtn').addEventListener('click', () => {
+      ruleDraft.actions.push({ type: 'setCategory', value: '' });
+      renderRuleActions();
+    });
+    document.getElementById('saveRuleBtn').addEventListener('click', () => saveAutomationRuleForm(existing ? existing.id : null));
+  };
+  if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
+}
+
+function renderRuleConditions() {
+  const wrap = document.getElementById('ruleConditionsList');
+  wrap.innerHTML = ruleDraft.conditions.map((c, i) => conditionRowHtml(c, i)).join('');
+  wrap.querySelectorAll('.rule-field-select').forEach(sel => sel.addEventListener('change', () => {
+    const i = Number(sel.dataset.idx);
+    const newType = Automation.FIELDS.find(f => f.key === sel.value)?.type || 'text';
+    const oldType = Automation.FIELDS.find(f => f.key === ruleDraft.conditions[i].field)?.type || 'text';
+    ruleDraft.conditions[i].field = sel.value;
+    if (newType !== oldType) { ruleDraft.conditions[i].operator = (Automation.OPERATORS[newType] || Automation.OPERATORS.text)[0].key; ruleDraft.conditions[i].value = ''; }
+    renderRuleConditions();
+  }));
+  wrap.querySelectorAll('.rule-operator-select').forEach(sel => sel.addEventListener('change', () => { ruleDraft.conditions[Number(sel.dataset.idx)].operator = sel.value; }));
+  wrap.querySelectorAll('.rule-value-input').forEach(el => el.addEventListener('input', () => { ruleDraft.conditions[Number(el.dataset.idx)].value = el.value; }));
+  wrap.querySelectorAll('.rule-remove-condition').forEach(btn => btn.addEventListener('click', () => {
+    ruleDraft.conditions.splice(Number(btn.dataset.idx), 1);
+    renderRuleConditions();
+  }));
+}
+
+function conditionRowHtml(cond, i) {
+  const type = Automation.FIELDS.find(f => f.key === cond.field)?.type || 'text';
+  const ops = Automation.OPERATORS[type] || Automation.OPERATORS.text;
+  return `
+  <div class="rule-row">
+    <select class="form-select rule-field-select" data-idx="${i}">
+      ${Automation.FIELDS.map(f => `<option value="${f.key}" ${cond.field === f.key ? 'selected' : ''}>${f.label}</option>`).join('')}
+    </select>
+    <select class="form-select rule-operator-select" data-idx="${i}">
+      ${ops.map(o => `<option value="${o.key}" ${cond.operator === o.key ? 'selected' : ''}>${o.label}</option>`).join('')}
+    </select>
+    ${conditionValueInputHtml(cond, type, i)}
+    <button type="button" class="icon-btn btn-icon-only rule-remove-condition" data-idx="${i}"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+  </div>`;
+}
+
+function conditionValueInputHtml(cond, type, i) {
+  if (type === 'select') return `<select class="form-select rule-value-input" data-idx="${i}">${state.categories.map(c => `<option value="${c.name}" ${cond.value === c.name ? 'selected' : ''}>${c.name}</option>`).join('')}</select>`;
+  if (type === 'type') return `<select class="form-select rule-value-input" data-idx="${i}">${['income','expense','transfer','adjustment','refund'].map(t => `<option value="${t}" ${cond.value === t ? 'selected' : ''}>${cap(t)}</option>`).join('')}</select>`;
+  if (type === 'paymentMethod') return `<select class="form-select rule-value-input" data-idx="${i}">${PAYMENT_METHODS.map(p => `<option value="${p}" ${cond.value === p ? 'selected' : ''}>${p}</option>`).join('')}</select>`;
+  if (type === 'number') return `<input class="form-input rule-value-input" data-idx="${i}" type="number" step="0.01" value="${cond.value || ''}" placeholder="0.00">`;
+  return `<input class="form-input rule-value-input" data-idx="${i}" type="text" value="${escapeHtml(cond.value || '')}" placeholder="value">`;
+}
+
+function renderRuleActions() {
+  const wrap = document.getElementById('ruleActionsList');
+  wrap.innerHTML = ruleDraft.actions.map((a, i) => actionRowHtml(a, i)).join('');
+  wrap.querySelectorAll('.rule-action-type-select').forEach(sel => sel.addEventListener('change', () => {
+    const i = Number(sel.dataset.idx);
+    ruleDraft.actions[i].type = sel.value;
+    ruleDraft.actions[i].value = '';
+    renderRuleActions();
+  }));
+  wrap.querySelectorAll('.rule-action-value-input').forEach(el => el.addEventListener('input', () => { ruleDraft.actions[Number(el.dataset.idx)].value = el.value; }));
+  wrap.querySelectorAll('.rule-remove-action').forEach(btn => btn.addEventListener('click', () => {
+    ruleDraft.actions.splice(Number(btn.dataset.idx), 1);
+    renderRuleActions();
+  }));
+}
+
+function actionRowHtml(action, i) {
+  return `
+  <div class="rule-row">
+    <select class="form-select rule-action-type-select" data-idx="${i}">
+      ${Automation.ACTION_TYPES.map(a => `<option value="${a.key}" ${action.type === a.key ? 'selected' : ''}>${a.label}</option>`).join('')}
+    </select>
+    ${actionValueInputHtml(action, i)}
+    <button type="button" class="icon-btn btn-icon-only rule-remove-action" data-idx="${i}"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+  </div>`;
+}
+
+function actionValueInputHtml(action, i) {
+  if (action.type === 'setCategory') return `<select class="form-select rule-action-value-input" data-idx="${i}">${state.categories.map(c => `<option value="${c.name}" ${action.value === c.name ? 'selected' : ''}>${c.name}</option>`).join('')}</select>`;
+  if (action.type === 'setWallet') {
+    const wallets = Wallets.getWallets({ includeArchived: false });
+    return `<select class="form-select rule-action-value-input" data-idx="${i}">${wallets.map(w => `<option value="${w.id}" ${action.value === w.id ? 'selected' : ''}>${w.name}</option>`).join('')}</select>`;
+  }
+  if (action.type === 'addTag') return `<input class="form-input rule-action-value-input" data-idx="${i}" type="text" value="${escapeHtml(action.value || '')}" placeholder="tag name">`;
+  return `<span class="text-low" style="font-size:12px;flex:1;">No value needed</span>`;
+}
+
+function saveAutomationRuleForm(existingId) {
+  const name = document.getElementById('ruleNameInput').value.trim();
+  const matchType = document.getElementById('ruleMatchType').value;
+  if (!name) { toast('Please name this rule.', 'error'); return; }
+  if (!ruleDraft.conditions.length) { toast('Add at least one condition.', 'error'); return; }
+  if (ruleDraft.conditions.some(c => !c.value)) { toast('Every condition needs a value.', 'error'); return; }
+  if (!ruleDraft.actions.length) { toast('Add at least one action.', 'error'); return; }
+  if (ruleDraft.actions.some(a => a.type !== 'flagForReview' && !a.value)) { toast('Every action needs a value.', 'error'); return; }
+  const payload = { name, matchType, conditions: ruleDraft.conditions, actions: ruleDraft.actions };
+  if (existingId) Automation.updateRule(existingId, payload); else Automation.createRule(payload);
+  toast(existingId ? 'Rule updated.' : 'Rule created.', 'success');
+  closeModal();
+  rerenderAutomationPanel();
+}
+
+function runAutomationRulesOnExisting() {
+  const txns = Txns.getTransactions();
+  let appliedCount = 0;
+  txns.forEach(t => {
+    const ruled = Automation.applyRules(t);
+    if (!ruled.appliedRuleNames.length) return;
+    const changed = ruled.category !== (t.category || null) || ruled.walletId !== t.walletId || ruled.flagged !== !!t.flagged || JSON.stringify(ruled.tags) !== JSON.stringify(t.tags || []);
+    if (changed) {
+      Txns.updateTransaction(t.id, { category: ruled.category, walletId: ruled.walletId, tags: ruled.tags, flagged: ruled.flagged });
+      appliedCount++;
+    }
+  });
+  toast(appliedCount ? `Applied rules to ${appliedCount} existing transaction${appliedCount > 1 ? 's' : ''}.` : 'No existing transactions matched your rules.', 'success');
+  rerender();
 }
 function settingsDataPanel() {
   return `
@@ -1832,6 +2104,12 @@ function handleAction(action, id, el) {
     case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); rerender(); }); break;
     case 'save-tx': saveTxFromForm(id || null); break;
     case 'clear-tx-filters': navigate('transactions', { filters: {} }); break;
+    case 'toggle-flagged-filter': {
+      const filters = { ...(currentSubState.filters || {}) };
+      if (filters.flagged) delete filters.flagged; else filters.flagged = true;
+      navigate('transactions', { filters });
+      break;
+    }
     case 'save-transfer': saveTransferFromForm(); break;
 
     // Budgets
@@ -1898,6 +2176,10 @@ function handleAction(action, id, el) {
     // Settings misc
     case 'delete-category': confirmAction('Remove Category?', `Remove "${el.dataset.name}" from your category list?`, () => { Txns.deleteCategory(el.dataset.name); toast('Category removed.', 'success'); rerender(); }); break;
     case 'delete-rule': Txns.deleteRule(id); toast('Rule removed.', 'success'); rerender(); break;
+    case 'edit-automation-rule': openAutomationRuleForm(Automation.getRule(id)); break;
+    case 'delete-automation-rule':
+      confirmAction('Delete Rule?', 'This automation rule will no longer run on new transactions.', () => { Automation.deleteRule(id); toast('Rule deleted.', 'success'); rerenderAutomationPanel(); });
+      break;
 
     // Debts
     case 'add-debt': openDebtForm(); break;
@@ -1994,6 +2276,7 @@ function wireTransactionFilters() {
     if (type) filters.type = type;
     if (category) filters.category = category;
     if (walletId) filters.walletId = walletId;
+    if (currentSubState.filters?.flagged) filters.flagged = true;
     navigate('transactions', { filters });
   };
   document.getElementById('txSearchInput').addEventListener('input', Utils.debounce(apply, 300));
@@ -2010,6 +2293,7 @@ function wireSettingsTabs() {
       const panel = document.getElementById('settingsPanel');
       const key = tab.dataset.tab;
       if (key === 'general') panel.innerHTML = settingsGeneralPanel(state.settings);
+      else if (key === 'security') panel.innerHTML = settingsSecurityPanel();
       else if (key === 'categories') panel.innerHTML = settingsCategoriesPanel();
       else if (key === 'walletTypes') panel.innerHTML = settingsWalletTypesPanel();
       else if (key === 'automation') panel.innerHTML = settingsAutomationPanel();
@@ -2035,6 +2319,35 @@ function wireSettingsPanel(key) {
       updateAvatarDisplay();
       updateTopbarNetWorth();
     });
+  } else if (key === 'security') {
+    const rerenderSecurity = () => { document.getElementById('settingsPanel').innerHTML = settingsSecurityPanel(); wireSettingsPanel('security'); };
+    document.getElementById('setLockEnabled').addEventListener('change', (e) => {
+      if (e.target.checked) {
+        showLockGate(() => { toast('PIN set. App lock is on.', 'success'); rerenderSecurity(); }, 'setup', rerenderSecurity);
+      } else {
+        showLockGate(rerenderSecurity, 'disable', rerenderSecurity);
+      }
+    });
+    const autoLockSel = document.getElementById('setAutoLockMinutes');
+    if (autoLockSel) autoLockSel.addEventListener('change', () => {
+      Lock.setAutoLockMinutes(Number(autoLockSel.value));
+      toast('Auto-lock timing updated.', 'success');
+    });
+    const changeBtn = document.getElementById('changePinBtn');
+    if (changeBtn) changeBtn.addEventListener('click', () => showLockGate(() => {}, 'change-current', () => {}));
+    const turnOffBtn = document.getElementById('turnOffLockBtn');
+    if (turnOffBtn) turnOffBtn.addEventListener('click', () => showLockGate(rerenderSecurity, 'disable', () => {}));
+    const bioToggle = document.getElementById('setBiometricEnabled');
+    if (bioToggle) bioToggle.addEventListener('change', async (e) => {
+      if (e.target.checked) {
+        try { await Lock.registerBiometric(); toast('Biometric unlock enabled.', 'success'); }
+        catch (err) { toast(err.message || 'Could not set up biometric unlock.', 'error'); }
+      } else {
+        Lock.disableBiometric();
+        toast('Biometric unlock turned off.', 'success');
+      }
+      rerenderSecurity();
+    });
   } else if (key === 'categories') {
     document.getElementById('addCategoryBtn').addEventListener('click', () => openAddCategoryModal());
   } else if (key === 'walletTypes') {
@@ -2052,6 +2365,19 @@ function wireSettingsPanel(key) {
       Txns.setRule(category, walletId);
       toast('Rule added.', 'success');
       rerender();
+    });
+    document.getElementById('addAutomationRuleBtn').addEventListener('click', () => openAutomationRuleForm());
+    document.querySelectorAll('.toggle-automation-rule').forEach(cb => {
+      cb.addEventListener('change', () => { Automation.toggleRule(cb.dataset.id); rerenderAutomationPanel(); });
+    });
+    const runBtn = document.getElementById('runRulesOnExistingBtn');
+    if (runBtn) runBtn.addEventListener('click', () => {
+      confirmAction(
+        'Run Rules on Existing Transactions?',
+        'This checks every transaction against your enabled rules and applies any that match — category, wallet, tags, or review flag. Changing a transaction\u2019s wallet will move its amount between wallet balances. This can\u2019t be undone in bulk.',
+        () => runAutomationRulesOnExisting(),
+        false
+      );
     });
   } else if (key === 'data') {
     document.getElementById('exportBackupJsonBtn').addEventListener('click', () => { Settings.exportBackupJSON(); toast('Backup exported.', 'success'); });
@@ -2465,6 +2791,203 @@ function openDebtHistoryModal(id) {
 }
 
 /* ============================================================
+   LOCK GATE — local PIN + optional biometric unlock
+   ============================================================ */
+let pinBuffer = '';
+let lockOnSuccess = null; // callback invoked once the correct PIN/biometric is confirmed
+let lockOnCancel = null; // callback invoked if the user backs out of a non-entry flow (setup/change/disable)
+let lockMode = 'unlock'; // 'unlock' | 'setup' | 'setup-confirm' | 'change-current' | 'change-new' | 'change-confirm' | 'disable'
+let pendingNewPin = '';
+
+function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
+  lockOnSuccess = onSuccess;
+  lockOnCancel = onCancel;
+  lockMode = mode;
+  pinBuffer = '';
+  pendingNewPin = '';
+  document.getElementById('lockGate').classList.add('open');
+  document.body.classList.add('no-scroll');
+  renderLockGate();
+}
+
+function hideLockGate() {
+  document.getElementById('lockGate').classList.remove('open');
+  document.body.classList.remove('no-scroll');
+  pinBuffer = '';
+}
+
+function lockGateCopy() {
+  switch (lockMode) {
+    case 'setup': return { title: 'Create a PIN', sub: 'Choose a 4-digit PIN to lock the app.' };
+    case 'setup-confirm': return { title: 'Confirm PIN', sub: 'Enter the same PIN again.' };
+    case 'change-current': return { title: 'Enter Current PIN', sub: 'Confirm your current PIN to continue.' };
+    case 'change-new': return { title: 'New PIN', sub: 'Choose a new 4-digit PIN.' };
+    case 'change-confirm': return { title: 'Confirm New PIN', sub: 'Enter the new PIN again.' };
+    case 'disable': return { title: 'Turn Off App Lock', sub: 'Enter your PIN to confirm.' };
+    default: return { title: 'Enter PIN', sub: 'Unlock to continue to your finances.' };
+  }
+}
+
+function renderLockGate() {
+  const { title, sub } = lockGateCopy();
+  const canBiometric = lockMode === 'unlock' && Lock.isBiometricEnabled();
+  const dots = Array.from({ length: Lock.PIN_LENGTH }).map((_, i) =>
+    `<div class="pin-dot ${i < pinBuffer.length ? 'filled' : ''}" id="pinDot${i}"></div>`).join('');
+  const keys = [1,2,3,4,5,6,7,8,9];
+  const inner = document.getElementById('lockGateInner');
+  inner.innerHTML = `
+    ${canBiometric ? `<button class="biometric-btn" id="biometricBtn" title="Use biometric unlock"><i class="fa-solid fa-fingerprint"></i></button>` : `<div class="lock-gate-brand"><i class="fa-solid fa-lock"></i></div>`}
+    <h2>${title}</h2>
+    <p class="sub">${sub}</p>
+    <div class="pin-dots">${dots}</div>
+    <p class="error-text" id="lockErrorText"></p>
+    <div class="pin-keypad">
+      ${keys.map(n => `<button class="pin-key" data-digit="${n}">${n}</button>`).join('')}
+      <button class="pin-key pin-key-ghost"></button>
+      <button class="pin-key" data-digit="0">0</button>
+      <button class="pin-key" data-action="pin-backspace"><i class="fa-solid fa-delete-left"></i></button>
+    </div>
+    <div class="lock-gate-footer">
+      ${lockMode === 'unlock' ? `<button class="lock-gate-link" id="forgotPinBtn">Forgot PIN?</button>` : ''}
+      ${lockOnCancel ? `<button class="lock-gate-link" id="cancelLockFlowBtn">Cancel</button>` : ''}
+    </div>
+  `;
+  inner.querySelectorAll('.pin-key[data-digit]').forEach(btn => {
+    btn.addEventListener('click', () => pinKeyPress(btn.dataset.digit));
+  });
+  const backBtn = inner.querySelector('[data-action="pin-backspace"]');
+  if (backBtn) backBtn.addEventListener('click', pinBackspace);
+  const bioBtn = document.getElementById('biometricBtn');
+  if (bioBtn) bioBtn.addEventListener('click', attemptBiometricUnlock);
+  const forgotBtn = document.getElementById('forgotPinBtn');
+  if (forgotBtn) forgotBtn.addEventListener('click', openForgotPinFlow);
+  const cancelBtn = document.getElementById('cancelLockFlowBtn');
+  if (cancelBtn) cancelBtn.addEventListener('click', () => { const onCancel = lockOnCancel; hideLockGate(); onCancel && onCancel(); });
+  if (canBiometric) setTimeout(attemptBiometricUnlock, 300); // offer it automatically, PIN pad still usable as fallback
+}
+
+function pinKeyPress(digit) {
+  if (pinBuffer.length >= Lock.PIN_LENGTH) return;
+  pinBuffer += digit;
+  const dot = document.getElementById(`pinDot${pinBuffer.length - 1}`);
+  if (dot) dot.classList.add('filled');
+  if (pinBuffer.length === Lock.PIN_LENGTH) setTimeout(submitPinBuffer, 120);
+}
+
+function pinBackspace() {
+  if (!pinBuffer.length) return;
+  pinBuffer = pinBuffer.slice(0, -1);
+  const dot = document.getElementById(`pinDot${pinBuffer.length}`);
+  if (dot) dot.classList.remove('filled');
+}
+
+function shakePinDots(message) {
+  document.querySelectorAll('.pin-dot').forEach(d => { d.classList.add('shake'); setTimeout(() => d.classList.remove('shake'), 400); });
+  const err = document.getElementById('lockErrorText');
+  if (err) err.textContent = message;
+  pinBuffer = '';
+  document.querySelectorAll('.pin-dot').forEach(d => d.classList.remove('filled'));
+}
+
+async function submitPinBuffer() {
+  const pin = pinBuffer;
+  try {
+    if (lockMode === 'unlock') {
+      const ok = await Lock.verifyPin(pin);
+      if (!ok) return shakePinDots('Incorrect PIN.');
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      onSuccess && onSuccess();
+    } else if (lockMode === 'setup') {
+      pendingNewPin = pin;
+      showLockGate(lockOnSuccess, 'setup-confirm', lockOnCancel);
+    } else if (lockMode === 'setup-confirm') {
+      if (pin !== pendingNewPin) { pendingNewPin = ''; showLockGate(lockOnSuccess, 'setup', lockOnCancel); shakePinDots("PINs didn't match — try again."); return; }
+      await Lock.setPin(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      onSuccess && onSuccess();
+    } else if (lockMode === 'change-current') {
+      const ok = await Lock.verifyPin(pin);
+      if (!ok) return shakePinDots('Incorrect PIN.');
+      showLockGate(lockOnSuccess, 'change-new', lockOnCancel);
+    } else if (lockMode === 'change-new') {
+      pendingNewPin = pin;
+      showLockGate(lockOnSuccess, 'change-confirm', lockOnCancel);
+    } else if (lockMode === 'change-confirm') {
+      if (pin !== pendingNewPin) { pendingNewPin = ''; showLockGate(lockOnSuccess, 'change-new', lockOnCancel); shakePinDots("PINs didn't match — try again."); return; }
+      await Lock.setPin(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      toast('PIN updated.', 'success');
+      onSuccess && onSuccess();
+    } else if (lockMode === 'disable') {
+      await Lock.disableLock(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      toast('App lock turned off.', 'success');
+      onSuccess && onSuccess();
+    }
+  } catch (e) {
+    shakePinDots(e.message || 'Something went wrong.');
+  }
+}
+
+async function attemptBiometricUnlock() {
+  try {
+    const ok = await Lock.verifyBiometric();
+    if (ok) { const onSuccess = lockOnSuccess; hideLockGate(); onSuccess && onSuccess(); }
+  } catch (e) { /* user cancelled or it failed — PIN pad remains available */ }
+}
+
+function openForgotPinFlow() {
+  confirmAction(
+    'Forgot PIN?',
+    "There's no account or server behind this app, so there's no way to recover a PIN — the only option is to remove the lock. This does NOT erase your profiles or finance data, only the lock itself. You'll be able to set a new PIN afterward.",
+    () => { Lock.forceResetLock(); hideLockGate(); toast('App lock removed. You can set a new PIN in Settings.', 'success'); afterUnlock(); }
+  );
+}
+
+/** Manually locks the app right now (from the sidebar profile menu). */
+function lockNow() {
+  if (!Lock.isLockEnabled()) { toast('Set a PIN in Settings \u2192 Security first.', 'error'); return; }
+  closeMobileSidebar();
+  showLockGate(() => { lastActivityAt = Date.now(); });
+}
+
+/* ---- Auto-lock on idle / on returning to the tab ---- */
+let lastActivityAt = Date.now();
+let hiddenAt = null;
+
+function wireIdleLock() {
+  const resetIdle = Utils.debounce(() => { lastActivityAt = Date.now(); }, 400);
+  ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'].forEach(evt => {
+    document.addEventListener(evt, resetIdle, { passive: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (!hiddenAt) return;
+    const mins = Lock.getAutoLockMinutes();
+    const elapsed = Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (Lock.isLockEnabled() && mins > 0 && elapsed >= mins * 60000) triggerAutoLock();
+    else lastActivityAt = Date.now();
+  });
+  setInterval(() => {
+    if (!Lock.isLockEnabled()) return;
+    const mins = Lock.getAutoLockMinutes();
+    if (mins <= 0) return;
+    if (Date.now() - lastActivityAt >= mins * 60000) triggerAutoLock();
+  }, 15000);
+}
+
+function triggerAutoLock() {
+  if (document.getElementById('lockGate').classList.contains('open')) return;
+  if (document.getElementById('profileGate').classList.contains('open')) return;
+  showLockGate(() => { lastActivityAt = Date.now(); });
+}
+
+/* ============================================================
    PROFILE GATE — password-less local profile picker/creator
    ============================================================ */
 function showProfileGate(mode) {
@@ -2481,6 +3004,7 @@ function hideProfileGate() {
   document.getElementById('app-shell').style.display = '';
   document.getElementById('fabQuickAdd').style.display = '';
 }
+
 
 function renderProfilePickGate() {
   const profiles = Storage.getProfiles();

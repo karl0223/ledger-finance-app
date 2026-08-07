@@ -139,7 +139,7 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 /* ---- Tabs ---- */
 .tabs {
   display: flex; gap: 4px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 20px;
-  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin;
 }
 .tab-item {
   padding: 10px 16px; font-size: 13px; font-weight: 600; color: var(--text-mid);
@@ -222,6 +222,7 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
   padding: 20px;
 }
 .modal-overlay.open { opacity: 1; visibility: visible; }
+#confirmOverlay { z-index: 610; }
 .modal {
   background: var(--bg-1); border: 1px solid var(--border);
   border-radius: var(--r-xl); width: 560px; max-width: 100%; min-width: 0;
@@ -366,3 +367,57 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 .profile-manage-row .pm-avatar { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-family: var(--font-display); font-weight: 700; font-size: 12px; color: #04120c; flex-shrink: 0; }
 .profile-manage-row .pm-name { flex: 1; font-size: 13.5px; font-weight: 600; }
 .profile-manage-row .pm-active-badge { font-size: 10px; }
+
+/* ---- Lock Gate ---- */
+#lockGate {
+  display: none;
+  position: fixed; inset: 0; z-index: 600;
+  align-items: center; justify-content: center;
+  background: radial-gradient(ellipse 1200px 800px at 15% -10%, rgba(95,227,168,0.08), transparent 60%),
+              radial-gradient(ellipse 1000px 700px at 100% 0%, rgba(111,147,255,0.07), transparent 55%),
+              var(--bg-0);
+  padding: 20px;
+}
+#lockGate.open { display: flex; }
+.lock-gate-inner { width: 340px; max-width: 100%; text-align: center; animation: fadeInUp var(--dur-med) var(--ease); }
+.lock-gate-brand { width: 52px; height: 52px; border-radius: var(--r-md); background: linear-gradient(135deg, var(--mint), var(--blue)); display: flex; align-items: center; justify-content: center; color: #04120c; font-size: 22px; margin: 0 auto 16px; box-shadow: var(--shadow-glow-mint); }
+.lock-gate-inner h2 { font-family: var(--font-display); font-size: 19px; margin: 0 0 4px; }
+.lock-gate-inner p.sub { color: var(--text-mid); font-size: 12.5px; margin: 0 0 22px; }
+.lock-gate-inner p.error-text { color: var(--coral); font-size: 12.5px; min-height: 18px; margin: 10px 0 0; }
+.pin-dots { display: flex; justify-content: center; gap: 14px; margin-bottom: 24px; }
+.pin-dot { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--border); background: transparent; transition: all var(--dur-fast) var(--ease); }
+.pin-dot.filled { background: var(--mint); border-color: var(--mint); }
+.pin-dot.shake { animation: pinShake 0.4s var(--ease); }
+@keyframes pinShake { 0%,100% { transform: translateX(0); } 20%,60% { transform: translateX(-6px); } 40%,80% { transform: translateX(6px); } }
+.pin-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 0 auto; max-width: 280px; }
+.pin-key {
+  aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--border-subtle);
+  background: var(--bg-glass); color: var(--text-hi); font-family: var(--font-display);
+  font-size: 19px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: all var(--dur-fast) var(--ease);
+}
+.pin-key:hover { background: var(--bg-3); border-color: var(--border); }
+.pin-key:active { transform: scale(0.94); }
+.pin-key.pin-key-ghost { background: none; border: none; cursor: default; }
+.pin-key.pin-key-ghost:hover { background: none; }
+.lock-gate-footer { margin-top: 22px; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+.lock-gate-link { background: none; border: none; color: var(--text-low); font-size: 12px; cursor: pointer; text-decoration: underline; }
+.lock-gate-link:hover { color: var(--text-mid); }
+.biometric-btn {
+  width: 56px; height: 56px; border-radius: 50%; margin: 0 auto 18px;
+  background: var(--bg-glass); border: 1px solid var(--border-subtle); color: var(--mint);
+  font-size: 22px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  transition: all var(--dur-fast) var(--ease);
+}
+.biometric-btn:hover { border-color: var(--mint); box-shadow: var(--shadow-glow-mint); }
+
+/* ---- Automation Rules ---- */
+.automation-rule-card { border: 1px solid var(--border-subtle); border-radius: var(--r-md); padding: 12px 14px; margin-bottom: 10px; background: var(--bg-2); }
+.automation-rule-card.disabled { opacity: 0.5; }
+.automation-rule-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.automation-rule-name { font-weight: 600; font-size: 13.5px; margin-bottom: 2px; }
+.automation-rule-summary { font-size: 11.5px; color: var(--text-low); word-break: break-word; }
+.automation-rule-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.rule-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.rule-row .form-select, .rule-row .form-input { flex: 1 1 140px; min-width: 0; }
+.rule-row .rule-remove-condition, .rule-row .rule-remove-action { flex-shrink: 0; width: 32px; height: 32px; }
