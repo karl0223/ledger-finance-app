@@ -1330,11 +1330,22 @@ function saveContributionFromForm(id) {
 function renderBills() {
   const bills = Bills.getBills();
   const summary = Bills.billsSummary();
+  const dismissed = new Set(state.dismissedRecurringKeys || []);
+  const detected = Analytics.detectRecurringCharges().filter(d => !dismissed.has(d.key));
   return `
   <div class="page-head">
     <div><h1>Bills</h1><p>${summary.upcoming} upcoming · ${summary.late} late · ${formatMoney(summary.totalDue)} due</p></div>
     <div class="page-head-actions"><button class="btn btn-primary" data-action="add-bill"><i class="fa-solid fa-plus"></i> New Bill</button></div>
   </div>
+  ${detected.length ? `
+  <div class="card" style="margin-bottom:20px;border-color:rgba(230,180,80,0.25);">
+    <div class="card-title-row">
+      <h3 style="font-size:14px;"><i class="fa-solid fa-magnifying-glass-dollar" style="color:var(--gold);margin-right:6px;"></i>Detected Recurring Charges</h3>
+      <span class="card-sub">${detected.length} found</span>
+    </div>
+    <p class="form-hint" style="margin-bottom:14px;">These expenses repeat on a regular schedule but aren't tracked as a Bill yet — spotting subscriptions you might've forgotten about.</p>
+    ${detected.map(recurringChargeCardHtml).join('')}
+  </div>` : ''}
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Bill</th><th>Category</th><th>Wallet</th><th>Due Date</th><th>Recurrence</th><th>Status</th><th style="text-align:right;">Amount</th><th></th></tr></thead>
@@ -1342,6 +1353,31 @@ function renderBills() {
       ${bills.length ? bills.map(billRowHtml).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-solid fa-file-invoice-dollar"></i>No bills tracked yet.</div></td></tr>`}
       </tbody>
     </table>
+  </div>`;
+}
+
+/** Bills only support Weekly/Monthly/Yearly (+ semi-monthly cutoffs) recurrence,
+ *  so a detected biweekly or quarterly cadence maps to its closest supported
+ *  option — the recurrence dropdown stays fully editable before saving, so
+ *  this is just a reasonable starting point, not a silent decision. */
+function billRecurrenceForCadence(cadenceKey) {
+  return { weekly: 'Weekly', biweekly: 'Weekly', monthly: 'Monthly', quarterly: 'Monthly', yearly: 'Yearly' }[cadenceKey] || 'Monthly';
+}
+
+function recurringChargeCardHtml(d) {
+  const confBadge = d.confidence === 'high' ? 'badge-mint' : 'badge-amber';
+  return `
+  <div class="recurring-charge-row">
+    <div class="rc-icon"><i class="fa-solid fa-rotate"></i></div>
+    <div class="rc-info">
+      <div class="rc-name">${escapeHtml(d.name)} <span class="badge ${confBadge}" style="font-size:9.5px;">${d.confidence === 'high' ? 'Likely' : 'Possible'}</span></div>
+      <div class="rc-meta">${d.cadenceLabel} · ${d.occurrences} charges seen · last on ${formatDate(d.lastDate)} · ~${formatMoney(d.monthlyCost)}/mo</div>
+    </div>
+    <div class="rc-amount mono">${formatMoney(d.amount)}</div>
+    <div class="rc-actions">
+      <button class="btn btn-secondary btn-sm" data-action="convert-recurring-to-bill" data-key="${d.key}"><i class="fa-solid fa-file-invoice-dollar"></i> Convert to Bill</button>
+      <button class="icon-btn btn-icon-only" data-action="dismiss-recurring" data-key="${d.key}" title="Dismiss"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+    </div>
   </div>`;
 }
 function billRowHtml(b) {
@@ -1406,9 +1442,10 @@ function billFormHtml(b = null) {
   </form>`;
 }
 function openBillForm(existing = null) {
-  const doOpen = () => openModal(existing?'Edit Bill':'New Bill', billFormHtml(existing), `
+  const isEdit = !!existing?.id;
+  const doOpen = () => openModal(isEdit?'Edit Bill':'New Bill', billFormHtml(existing), `
     <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
-    <button class="btn btn-primary" data-action="save-bill" data-id="${existing?existing.id:''}"><i class="fa-solid fa-check"></i> ${existing?'Save':'Create Bill'}</button>`);
+    <button class="btn btn-primary" data-action="save-bill" data-id="${isEdit?existing.id:''}"><i class="fa-solid fa-check"></i> ${isEdit?'Save':'Create Bill'}</button>`);
   if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen,60); } else doOpen();
 }
 function saveBillFromForm(id) {
@@ -2144,6 +2181,22 @@ function handleAction(action, id, el) {
 
     // Bills
     case 'add-bill': openBillForm(); break;
+    case 'convert-recurring-to-bill': {
+      const d = Analytics.detectRecurringCharges().find(x => x.key === el.dataset.key);
+      if (!d) { toast('That suggestion is no longer available.', 'error'); break; }
+      openBillForm({
+        name: d.name, amount: d.amount, category: d.category || 'Bills',
+        dueDate: d.estimatedNextDate, recurrence: billRecurrenceForCadence(d.cadenceKey),
+        walletId: d.walletId, linkedDebtId: null, autopay: false,
+      });
+      break;
+    }
+    case 'dismiss-recurring':
+      state.dismissedRecurringKeys = [...(state.dismissedRecurringKeys || []), el.dataset.key];
+      persist();
+      toast('Dismissed.', 'success');
+      rerender();
+      break;
     case 'edit-bill': openBillForm(Bills.getBill(id)); break;
     case 'save-bill': saveBillFromForm(id || null); break;
     case 'delete-bill': confirmAction('Delete Bill?', 'This will remove the bill permanently.', () => { Bills.deleteBill(id); toast('Bill deleted.', 'success'); rerender(); }); break;

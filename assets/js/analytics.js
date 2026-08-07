@@ -164,6 +164,124 @@ export function financialHealthScore() {
   return { score, label, savingsRate: round2(savingsRate * 100), budgetHealth: round2(budgetHealth * 100), lateBillsRatio: round2(lateBillsRatio * 100) };
 }
 
+/* ---------------- Recurring charge (subscription) detection ---------------- */
+
+function normalizeMerchantName(raw) {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')  // strip punctuation
+    .replace(/\b\d{3,}\b/g, ' ')   // strip long numbers (invoice/order/receipt numbers)
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function daysBetween(isoA, isoB) {
+  const a = new Date(isoA + 'T00:00:00').getTime();
+  const b = new Date(isoB + 'T00:00:00').getTime();
+  return Math.round((b - a) / 86400000);
+}
+
+function addDaysIso(iso, days) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + Math.round(days));
+  return d.toISOString().slice(0, 10);
+}
+
+function median(nums) {
+  const sorted = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : round2((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+const CADENCE_BUCKETS = [
+  { key: 'weekly', label: 'Weekly', minDays: 5, maxDays: 9, monthlyMultiplier: 30 / 7 },
+  { key: 'biweekly', label: 'Every 2 Weeks', minDays: 10, maxDays: 18, monthlyMultiplier: 30 / 14 },
+  { key: 'monthly', label: 'Monthly', minDays: 25, maxDays: 35, monthlyMultiplier: 1 },
+  { key: 'quarterly', label: 'Every 3 Months', minDays: 80, maxDays: 100, monthlyMultiplier: 1 / 3 },
+  { key: 'yearly', label: 'Yearly', minDays: 350, maxDays: 380, monthlyMultiplier: 1 / 12 },
+];
+
+function classifyCadence(medianGapDays) {
+  return CADENCE_BUCKETS.find(b => medianGapDays >= b.minDays && medianGapDays <= b.maxDays) || null;
+}
+
+/**
+ * Groups past expense transactions by normalized merchant/title + similar
+ * amount, then looks for a consistent cadence between occurrences (weekly,
+ * monthly, etc.) to surface charges that look like subscriptions or other
+ * recurring obligations the user never explicitly set up as a Bill.
+ * Transactions already linked to a Bill (billId set), or whose merchant
+ * name matches an existing Bill, are excluded — this is specifically for
+ * finding *untracked* recurring spending.
+ */
+export function detectRecurringCharges({ minOccurrences = 2 } = {}) {
+  const s = getState();
+  const billNames = new Set((s.bills || []).map(b => normalizeMerchantName(b.name)));
+  const expenses = s.transactions.filter(t => t.type === 'expense' && !t.billId);
+
+  const groups = {};
+  expenses.forEach(t => {
+    const name = normalizeMerchantName(t.merchant || t.title);
+    if (!name) return;
+    const amountBucket = Math.round(t.amount); // near-identical amounts group together
+    const key = `${name}|${amountBucket}`;
+    if (!groups[key]) groups[key] = { name, amounts: [], dates: [], txnIds: [] };
+    const g = groups[key];
+    g.amounts.push(t.amount);
+    g.dates.push(t.date);
+    g.txnIds.push(t.id);
+    if (t.date >= (g.lastDate || '')) {
+      g.lastDate = t.date;
+      g.category = t.category;
+      g.walletId = t.walletId;
+      g.displayName = t.merchant || t.title;
+    }
+  });
+
+  const today = todayISO();
+  const results = [];
+  Object.values(groups).forEach(g => {
+    if (g.dates.length < minOccurrences) return;
+    if (billNames.has(g.name)) return;
+
+    const sortedDates = [...g.dates].sort();
+    const gaps = [];
+    for (let i = 1; i < sortedDates.length; i++) gaps.push(daysBetween(sortedDates[i - 1], sortedDates[i]));
+    if (!gaps.length) return;
+
+    const medianGap = median(gaps);
+    const cadence = classifyCadence(medianGap);
+    if (!cadence) return; // gaps too irregular to call this "recurring"
+
+    const consistentGaps = gaps.filter(gap => Math.abs(gap - medianGap) <= Math.max(4, medianGap * 0.35)).length;
+    const consistency = consistentGaps / gaps.length;
+    if (consistency < 0.6) return; // too inconsistent to be confident
+
+    const lastDate = sortedDates[sortedDates.length - 1];
+    if (daysBetween(lastDate, today) > cadence.maxDays * 1.6) return; // hasn't recurred recently — likely cancelled
+
+    const avgAmount = round2(g.amounts.reduce((a, b) => a + b, 0) / g.amounts.length);
+
+    results.push({
+      key: `${g.name}|${Math.round(avgAmount)}`,
+      name: g.displayName,
+      category: g.category,
+      walletId: g.walletId,
+      amount: avgAmount,
+      cadenceKey: cadence.key,
+      cadenceLabel: cadence.label,
+      occurrences: g.dates.length,
+      confidence: consistency >= 0.85 ? 'high' : 'medium',
+      lastDate,
+      estimatedNextDate: addDaysIso(lastDate, medianGap),
+      monthlyCost: round2(avgAmount * cadence.monthlyMultiplier),
+      txnIds: g.txnIds,
+    });
+  });
+
+  return results.sort((a, b) => b.monthlyCost - a.monthlyCost);
+}
+
 export function dashboardTotals() {
   const s = getState();
   const wallets = getWallets({ includeArchived: false });

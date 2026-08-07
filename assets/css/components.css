@@ -421,3 +421,21 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 .rule-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .rule-row .form-select, .rule-row .form-input { flex: 1 1 140px; min-width: 0; }
 .rule-row .rule-remove-condition, .rule-row .rule-remove-action { flex-shrink: 0; width: 32px; height: 32px; }
+
+/* ---- Detected Recurring Charges ---- */
+.recurring-charge-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 4px; border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+.recurring-charge-row:last-child { border-bottom: none; }
+.rc-icon {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  background: var(--gold-dim); color: var(--gold);
+  display: flex; align-items: center; justify-content: center; font-size: 14px;
+}
+.rc-info { flex: 1 1 200px; min-width: 0; }
+.rc-name { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rc-meta { font-size: 11px; color: var(--text-low); margin-top: 2px; }
+.rc-amount { font-size: 14px; font-weight: 700; flex-shrink: 0; }
+.rc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }

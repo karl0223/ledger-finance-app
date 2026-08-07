@@ -29,6 +29,7 @@ function emptyState() {
     walletTypes: [...DEFAULT_WALLET_TYPES],
     rules: [], // simple category → default wallet suggestions: { id, category, walletId }
     automationRules: [], // conditional automation rules: { id, name, enabled, matchType, conditions[], actions[] }
+    dismissedRecurringKeys: [], // subscription-detection suggestions the user dismissed
     notifications: [],
     settings: defaultSettings(),
   };
