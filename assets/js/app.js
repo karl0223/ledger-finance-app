@@ -411,6 +411,7 @@ function renderDashboard() {
   const budgetSums = Budgets.allBudgetSummaries().slice(0, 4);
   const upcomingBills = Bills.upcomingBills(4);
   const goals = Goals.getGoals().slice(0, 2).map(g => ({ goal: g, ...Goals.goalSummary(g) }));
+  const forecast = Analytics.forecastNetWorth(6, 3);
 
   const ringCirc = 2 * Math.PI * 34;
   const ringOffset = ringCirc - (health.score / 100) * ringCirc;
@@ -458,6 +459,11 @@ function renderDashboard() {
   <div class="card" style="margin-bottom:18px;">
     <div class="card-title-row"><h3>Net Worth Trend</h3><span class="card-sub">Reconstructed from your transaction history</span></div>
     <div class="chart-box chart-box-lg"><canvas id="chartNetWorthTrend"></canvas></div>
+    <p class="form-hint" style="margin-top:10px;margin-bottom:0;">
+      <i class="fa-solid ${forecast.avgMonthlyNet >= 0 ? 'fa-arrow-trend-up text-positive' : 'fa-arrow-trend-down text-negative'}"></i>
+      Dashed line: projected forward at your recent average of <strong>${forecast.avgMonthlyNet >= 0 ? '+' : '-'}${formatMoney(Math.abs(forecast.avgMonthlyNet))}/mo</strong> —
+      about <strong>${formatMoney(forecast.points[forecast.points.length - 1].netWorth)}</strong> by ${forecast.points[forecast.points.length - 1].label}, if that pace continues.
+    </p>
   </div>
 
   <div class="quick-actions-row" style="margin-bottom:18px;">
@@ -561,9 +567,26 @@ function billUpcomingItem(b) {
   </div>`;
 }
 
+/** Builds the combined labels + padded actual/projected arrays that
+ *  Charts.renderAreaWithForecast needs, from a historical netWorthTimeline()
+ *  result and a forecastNetWorth() result. Shared by the dashboard and
+ *  Analytics page net worth charts so the padding logic lives in one place. */
+function buildNetWorthForecastChartData(historicalPoints, forecast) {
+  const histLabels = historicalPoints.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date));
+  const forecastLabels = forecast.points.map(p => formatDate(p.date));
+  const histData = historicalPoints.map(p => p.netWorth);
+  const actualData = [...histData, ...forecast.points.map(() => null)];
+  const projectedData = histData.map(() => null);
+  projectedData[projectedData.length - 1] = histData[histData.length - 1];
+  forecast.points.forEach(p => projectedData.push(p.netWorth));
+  return { labels: [...histLabels, ...forecastLabels], actualData, projectedData };
+}
+
 function renderDashboardCharts() {
   const nwt = Analytics.netWorthTimeline(30);
-  Charts.renderArea('chartNetWorthTrend', nwt.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date)), { label: 'Net Worth', data: nwt.map(p => p.netWorth) }, getCss('--gold'));
+  const forecast = Analytics.forecastNetWorth(6, 3);
+  const nw = buildNetWorthForecastChartData(nwt, forecast);
+  Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
   const cf = Analytics.cashFlow(6);
   Charts.renderLine('chartCashFlow', cf.map(m => m.label), [
@@ -1689,7 +1712,9 @@ function renderAnalytics() {
 }
 function renderAnalyticsCharts() {
   const nwt = Analytics.netWorthTimeline(60);
-  Charts.renderArea('anChartNetWorth', nwt.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date)), { label: 'Net Worth', data: nwt.map(p => p.netWorth) }, getCss('--gold'));
+  const nwForecast = Analytics.forecastNetWorth(6, 3);
+  const nw = buildNetWorthForecastChartData(nwt, nwForecast);
+  Charts.renderAreaWithForecast('anChartNetWorth', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
   const ie = Analytics.incomeVsExpenseByMonth(6);
   Charts.renderBar('anChartIncomeExpense', ie.map(m => m.label), [

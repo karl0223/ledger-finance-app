@@ -94,6 +94,27 @@ export function netWorthTimeline(limit = 30) {
   return points.slice(-limit);
 }
 
+/**
+ * Projects the existing (cash-based) net worth metric forward — the same
+ * figure already shown on the dashboard stat card and the Net Worth Trend
+ * chart, not a different definition — using the average monthly net cash
+ * flow (income minus expenses) over a recent lookback window. A straight-
+ * line projection of "if your recent pattern continues" rather than a
+ * compounding model, since that's the honest, easily-explained version of
+ * what a lookback average actually predicts.
+ */
+export function forecastNetWorth(months = 6, lookbackMonths = 3) {
+  const current = netWorth();
+  const recent = incomeVsExpenseByMonth(lookbackMonths);
+  const avgMonthlyNet = recent.length ? round2(recent.reduce((sum, m) => sum + m.net, 0) / recent.length) : 0;
+  const points = [];
+  for (let i = 1; i <= months; i++) {
+    const date = addMonths(todayISO(), i);
+    points.push({ date, label: monthLabel(monthKey(date)), netWorth: round2(current + avgMonthlyNet * i) });
+  }
+  return { points, avgMonthlyNet, startingNetWorth: current };
+}
+
 export function walletDistribution() {
   const wallets = getWallets({ includeArchived: false });
   const total = wallets.reduce((s, w) => s + Math.max(0, w.balance), 0) || 1;

@@ -139,7 +139,7 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 /* ---- Tabs ---- */
 .tabs {
   display: flex; gap: 4px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 20px;
-  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin;
 }
 .tab-item {
   padding: 10px 16px; font-size: 13px; font-weight: 600; color: var(--text-mid);
