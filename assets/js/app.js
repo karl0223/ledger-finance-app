@@ -3109,7 +3109,15 @@ function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
   lockOnCancel = onCancel;
   lockMode = mode;
   pinBuffer = '';
-  pendingNewPin = '';
+
+  // Only clear the pending PIN when STARTING a new PIN flow.
+  // Do NOT clear it when moving from:
+  //   setup       -> setup-confirm
+  //   change-new  -> change-confirm
+  if (mode === 'setup' || mode === 'change-new') {
+    pendingNewPin = '';
+  }
+
   document.getElementById('lockGate').classList.add('open');
   document.body.classList.add('no-scroll');
   renderLockGate();
@@ -3119,6 +3127,7 @@ function hideLockGate() {
   document.getElementById('lockGate').classList.remove('open');
   document.body.classList.remove('no-scroll');
   pinBuffer = '';
+  pendingNewPin = '';
 }
 
 function lockGateCopy() {
