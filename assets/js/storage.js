@@ -13,6 +13,8 @@ function defaultSettings() {
     budgetMode: 'traditional', // 'traditional' | 'zero-based'
     ownerInitials: 'JD',
     ownerName: 'Juan Dela Cruz',
+    lastBackupAt: null,
+    backupReminderDays: 14, // 0 = off
   };
 }
 
@@ -226,6 +228,9 @@ export function loadState() {
       for (const k of Object.keys(fallback)) {
         if (cachedState[k] === undefined) cachedState[k] = fallback[k];
       }
+      // settings is a nested object that already exists for any pre-existing
+      // profile, so the loop above won't reach into it — backfill separately.
+      cachedState.settings = { ...fallback.settings, ...cachedState.settings };
     } else {
       // Shouldn't normally happen (createProfile seeds storage), but guard anyway.
       cachedState = buildSampleData();

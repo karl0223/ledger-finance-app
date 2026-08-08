@@ -252,6 +252,13 @@ function computeLiveAlerts() {
       if (!proj.feasible) alerts.push({ icon: 'fa-solid fa-triangle-exclamation', color: 'coral', title: `${d.name} payment is too low`, desc: `${formatMoney(d.minimumPayment)}/mo won't cover the interest — it will never shrink at this rate.` });
     }
   });
+  const backup = Settings.backupStatus();
+  if (backup.isStale) {
+    alerts.push({
+      icon: 'fa-solid fa-cloud-arrow-up', color: 'gold', title: 'Backup is overdue',
+      desc: backup.lastBackupAt ? `Last backed up ${backup.daysSince} day${backup.daysSince===1?'':'s'} ago — everything lives only on this device.` : 'You haven\u2019t backed up yet — everything lives only on this device.',
+    });
+  }
   return alerts;
 }
 
@@ -2050,26 +2057,48 @@ function runAutomationRulesOnExisting() {
   rerender();
 }
 function settingsDataPanel() {
+  const status = Settings.backupStatus();
+  const canPickLocation = !!window.showSaveFilePicker;
+  const statusLine = status.lastBackupAt
+    ? `Last backed up ${status.daysSince === 0 ? 'today' : status.daysSince === 1 ? '1 day ago' : status.daysSince + ' days ago'}`
+    : 'No backup yet';
   return `
   <div class="grid grid-2" style="max-width:900px;">
-    <div class="card">
-      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Export Data</h3>
-      <p class="form-hint" style="margin-bottom:14px;">Download a full backup or specific exports.</p>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <button class="btn btn-secondary" id="exportBackupJsonBtn"><i class="fa-solid fa-file-code"></i> Export Full Backup (JSON)</button>
-        <button class="btn btn-secondary" id="exportBackupXlsxBtn"><i class="fa-solid fa-file-excel"></i> Export Full Backup (Excel)</button>
-        <button class="btn btn-secondary" id="exportTxCsvBtn"><i class="fa-solid fa-file-csv"></i> Export Transactions (CSV)</button>
+    <div class="card" style="grid-column:1/-1;${status.isStale ? 'border-color:rgba(230,180,80,0.3);' : ''}">
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;"><i class="fa-solid fa-cloud-arrow-up" style="margin-right:6px;color:var(--mint);"></i>Backup Now</h3>
+      <p class="form-hint" style="margin-bottom:6px;">This app only stores data on this device — there's no account or server behind it. Backing up regularly, ideally to a folder your cloud provider (Google Drive, Dropbox, OneDrive) syncs automatically, is the only way to protect against losing it.</p>
+      <p class="form-hint" style="margin-bottom:14px;${status.isStale ? 'color:var(--gold);font-weight:600;' : ''}"><i class="fa-solid ${status.isStale ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i> ${statusLine}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="backupNowEncryptedBtn"><i class="fa-solid fa-lock"></i> Backup Now (Encrypted)</button>
+        <button class="btn btn-secondary" id="backupNowPlainBtn"><i class="fa-solid fa-file-code"></i> Backup Now (Plain JSON)</button>
+      </div>
+      <p class="form-hint" style="margin-top:10px;">${canPickLocation ? 'You\u2019ll be able to choose exactly where to save the file — pick your cloud-synced folder to back it up there directly.' : 'Your browser can\u2019t choose a save location, so this downloads to your default Downloads folder — move it into your cloud-synced folder afterward.'}</p>
+      <div class="form-group" style="margin-top:14px;max-width:280px;">
+        <label class="form-label">Remind Me If Overdue</label>
+        <select class="form-select" id="backupReminderSelect">
+          ${[0,7,14,30].map(d => `<option value="${d}" ${status.reminderDays===d?'selected':''}>${d === 0 ? 'Never' : 'Every ' + d + ' days'}</option>`).join('')}
+        </select>
       </div>
     </div>
     <div class="card">
-      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Import Data</h3>
-      <p class="form-hint" style="margin-bottom:14px;">Restore from a JSON backup, or import transactions from CSV/Excel.</p>
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Other Exports</h3>
+      <p class="form-hint" style="margin-bottom:14px;">Additional formats and partial exports.</p>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Full Backup (JSON)<input type="file" id="importJsonInput" accept=".json" hidden></label>
-        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Backup (Excel)<input type="file" id="importXlsxInput" accept=".xlsx,.xls" hidden></label>
+        <button class="btn btn-secondary" id="exportBackupXlsxBtn"><i class="fa-solid fa-file-excel"></i> Full Backup (Excel)</button>
+        <button class="btn btn-secondary" id="exportTxCsvBtn"><i class="fa-solid fa-file-csv"></i> Transactions (CSV)</button>
       </div>
     </div>
-    <div class="card" style="border-color:rgba(255,111,111,0.3);">
+    <div class="card">
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Restore</h3>
+      <p class="form-hint" style="margin-bottom:14px;">Restore from a backup, or import transactions from CSV/Excel.</p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button class="btn btn-secondary" id="restoreEncryptedBtn"><i class="fa-solid fa-lock-open"></i> Restore Encrypted Backup</button>
+        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Restore Plain JSON Backup<input type="file" id="importJsonInput" accept=".json" hidden></label>
+        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Transactions (Excel)<input type="file" id="importXlsxInput" accept=".xlsx,.xls" hidden></label>
+        <input type="file" id="restoreEncryptedInput" accept=".json" hidden>
+      </div>
+    </div>
+    <div class="card" style="border-color:rgba(255,111,111,0.3);grid-column:1/-1;">
       <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;color:var(--coral);">Danger Zone</h3>
       <p class="form-hint" style="margin-bottom:14px;">Resetting will erase all current data on this device.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2078,6 +2107,52 @@ function settingsDataPanel() {
       </div>
     </div>
   </div>`;
+}
+
+/** Saves file content via the File System Access API (letting the person
+ *  pick exactly where — including a cloud-synced folder) when the browser
+ *  supports it, falling back to a normal download otherwise. Returns false
+ *  if the person cancelled the save picker (not an error). */
+async function saveFileWithPicker(filename, content, mime, description) {
+  if (window.showSaveFilePicker) {
+    try {
+      const ext = filename.slice(filename.lastIndexOf('.'));
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description, accept: { [mime]: [ext] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+      throw e;
+    }
+  }
+  download(filename, content, mime);
+  return true;
+}
+
+function openBackupPasswordModal(mode, onSubmit) {
+  const isExport = mode === 'export';
+  openModal(isExport ? 'Encrypt Backup' : 'Restore Encrypted Backup', `
+    <p class="form-hint" style="margin-bottom:14px;">${isExport ? 'This password protects your backup file. You\u2019ll need it to restore — write it down somewhere safe, since it can\u2019t be recovered if lost.' : 'Enter the password used when this backup was created.'}</p>
+    <div class="form-group"><label class="form-label">Password</label><input class="form-input" type="password" id="backupPasswordInput" autocomplete="new-password"></div>
+    ${isExport ? `<div class="form-group"><label class="form-label">Confirm Password</label><input class="form-input" type="password" id="backupPasswordConfirm"></div>` : ''}
+    <p class="error-text" id="backupPasswordError" style="color:var(--coral);font-size:12px;min-height:16px;"></p>
+  `, `
+    <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+    <button class="btn btn-primary" id="backupPasswordSubmitBtn"><i class="fa-solid fa-check"></i> ${isExport ? 'Encrypt & Save' : 'Decrypt & Restore'}</button>
+  `);
+  document.getElementById('backupPasswordSubmitBtn').addEventListener('click', async () => {
+    const pw = document.getElementById('backupPasswordInput').value;
+    const errEl = document.getElementById('backupPasswordError');
+    errEl.textContent = '';
+    if (!pw || pw.length < 6) { errEl.textContent = 'Password must be at least 6 characters.'; return; }
+    if (isExport && pw !== document.getElementById('backupPasswordConfirm').value) { errEl.textContent = 'Passwords do not match.'; return; }
+    try { await onSubmit(pw); } catch (e) { errEl.textContent = e.message || 'Something went wrong.'; }
+  });
 }
 
 /* ============================================================
@@ -2494,9 +2569,41 @@ function wireSettingsPanel(key) {
       );
     });
   } else if (key === 'data') {
-    document.getElementById('exportBackupJsonBtn').addEventListener('click', () => { Settings.exportBackupJSON(); toast('Backup exported.', 'success'); });
-    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
+    document.getElementById('backupNowEncryptedBtn').addEventListener('click', () => {
+      openBackupPasswordModal('export', async (pw) => {
+        const content = await Settings.exportEncryptedBackup(pw);
+        closeModal();
+        const saved = await saveFileWithPicker(`finance-backup-${todayISO()}.encrypted.json`, content, 'application/json', 'Encrypted backup');
+        if (saved) { toast('Encrypted backup saved.', 'success'); rerenderDataPanel(); }
+      });
+    });
+    document.getElementById('backupNowPlainBtn').addEventListener('click', async () => {
+      try {
+        const content = Storage.exportJSON();
+        const saved = await saveFileWithPicker(`finance-backup-${todayISO()}.json`, content, 'application/json', 'Backup file');
+        if (saved) { Settings.recordBackupTimestamp(); toast('Backup saved.', 'success'); rerenderDataPanel(); }
+      } catch (e) { toast('Could not save the backup file.', 'error'); }
+    });
+    document.getElementById('backupReminderSelect').addEventListener('change', (e) => {
+      Settings.setBackupReminderDays(Number(e.target.value));
+      toast('Backup reminder updated.', 'success');
+      rerenderDataPanel();
+    });
+    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
     document.getElementById('exportTxCsvBtn').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
+    document.getElementById('restoreEncryptedBtn').addEventListener('click', () => document.getElementById('restoreEncryptedInput').click());
+    document.getElementById('restoreEncryptedInput').addEventListener('change', (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      openBackupPasswordModal('import', async (pw) => {
+        const text = await file.text();
+        await Settings.importEncryptedBackup(text, pw);
+        closeModal();
+        state = getState();
+        toast('Backup restored successfully.', 'success');
+        navigate('dashboard');
+      });
+      e.target.value = '';
+    });
     document.getElementById('importJsonInput').addEventListener('change', async (e) => {
       const file = e.target.files[0]; if (!file) return;
       try { const text = await file.text(); Settings.importBackupJSON(text); state = getState(); toast('Backup restored successfully.', 'success'); navigate('dashboard'); }
@@ -2515,6 +2622,11 @@ function wireSettingsPanel(key) {
     document.getElementById('resetWithSampleBtn').addEventListener('click', () => confirmAction('Reset with Sample Data?', 'This replaces all current data with fresh sample data.', () => { Settings.resetApp(true); state = getState(); toast('Application reset with sample data.', 'success'); navigate('dashboard'); }));
     document.getElementById('resetEmptyBtn').addEventListener('click', () => confirmAction('Reset to Empty?', 'This permanently erases all your data.', () => { Settings.resetApp(false); state = getState(); toast('Application reset.', 'success'); navigate('dashboard'); }));
   }
+}
+
+function rerenderDataPanel() {
+  document.getElementById('settingsPanel').innerHTML = settingsDataPanel();
+  wireSettingsPanel('data');
 }
 
 function mapImportedRow(row) {
