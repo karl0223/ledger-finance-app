@@ -13,9 +13,11 @@ import * as Analytics from './analytics.js';
 import * as Charts from './charts.js';
 import * as Reports from './reportEngine.js';
 import * as Settings from './settings.js';
+import * as Lock from './lockEngine.js';
+import * as Automation from './automationEngine.js';
 
 const { formatMoney, formatCompact, formatDate, escapeHtml, uid, todayISO, nowTime, relativeTime, daysUntil,
-  WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel } = Utils;
+  WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel, addMonths } = Utils;
 const { loadState, getState, persist } = Storage;
 
 /* ============================================================
@@ -29,13 +31,54 @@ let currentSubState = {}; // per-route ephemeral UI state (filters, selected wal
 
 document.addEventListener('DOMContentLoaded', boot);
 
+/* ============================================================
+   PWA — service worker registration + install prompt
+   ============================================================ */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* offline support just won't be available — the app still works online */ });
+  });
+}
+
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = true;
+  toast('Ledger installed — you can now launch it like any other app.', 'success');
+});
+
+async function promptInstallApp() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = true;
+}
+
 /** Entry point: decide whether we need a profile picker/creator, or can go
  *  straight into the app because a valid active profile already exists. */
 function boot() {
+  wireAppShell();
+  wireIdleLock();
+  if (Lock.isLockEnabled()) {
+    showLockGate(afterUnlock);
+  } else {
+    afterUnlock();
+  }
+}
+
+function afterUnlock() {
   const activeId = Storage.getActiveProfileId();
   const profiles = Storage.getProfiles();
   const active = profiles.find(p => p.id === activeId);
-  wireAppShell();
   if (!active) {
     showProfileGate(profiles.length ? 'pick' : 'create');
     return;
@@ -68,6 +111,7 @@ function wireAppShell() {
 function startApp() {
   state = loadState();
   Settings.applyTheme(state.settings.theme);
+  Budgets.reconcileBudgetRollovers();
   navigate('dashboard');
   renderNotifBadge();
   updateAvatarDisplay();
@@ -148,6 +192,7 @@ function wireSidebar() {
       ...(profile ? [{ icon: 'fa-solid fa-user', label: profile.name, onClick: () => {} }, { divider: true }] : []),
       { icon: 'fa-solid fa-people-arrows', label: 'Switch Profile', onClick: withClose(() => openSwitchProfile()) },
       { icon: 'fa-solid fa-sliders', label: 'Manage Profiles', onClick: withClose(() => openManageProfilesModal()) },
+      ...(Lock.isLockEnabled() ? [{ divider: true }, { icon: 'fa-solid fa-lock', label: 'Lock Now', onClick: withClose(() => lockNow()) }] : []),
     ]);
   });
 }
@@ -227,7 +272,7 @@ function computeLiveAlerts() {
     }
   });
   Budgets.allBudgetSummaries().forEach(b => {
-    if (b.over) alerts.push({ icon: 'fa-solid fa-sliders', color: 'coral', title: `${b.budget.name} is over budget`, desc: `Spent ${formatMoney(b.spent)} of ${formatMoney(b.allocated)}` });
+    if (b.over) alerts.push({ icon: 'fa-solid fa-sliders', color: 'coral', title: `${b.budget.name} is over budget`, desc: `Spent ${formatMoney(b.spent)} of ${formatMoney(b.effectiveAllocated)}` });
   });
   Goals.getGoals().forEach(g => {
     if (Goals.goalSummary(g).complete) alerts.push({ icon: 'fa-solid fa-trophy', color: 'gold', title: `Goal reached: ${g.name}`, desc: `${formatMoney(g.current)} of ${formatMoney(g.target)}` });
@@ -239,6 +284,13 @@ function computeLiveAlerts() {
       if (!proj.feasible) alerts.push({ icon: 'fa-solid fa-triangle-exclamation', color: 'coral', title: `${d.name} payment is too low`, desc: `${formatMoney(d.minimumPayment)}/mo won't cover the interest — it will never shrink at this rate.` });
     }
   });
+  const backup = Settings.backupStatus();
+  if (backup.isStale) {
+    alerts.push({
+      icon: 'fa-solid fa-cloud-arrow-up', color: 'gold', title: 'Backup is overdue',
+      desc: backup.lastBackupAt ? `Last backed up ${backup.daysSince} day${backup.daysSince===1?'':'s'} ago — everything lives only on this device.` : 'You haven\u2019t backed up yet — everything lives only on this device.',
+    });
+  }
   return alerts;
 }
 
@@ -391,6 +443,7 @@ function renderDashboard() {
   const budgetSums = Budgets.allBudgetSummaries().slice(0, 4);
   const upcomingBills = Bills.upcomingBills(4);
   const goals = Goals.getGoals().slice(0, 2).map(g => ({ goal: g, ...Goals.goalSummary(g) }));
+  const forecast = Analytics.forecastNetWorth(6, 3);
 
   const ringCirc = 2 * Math.PI * 34;
   const ringOffset = ringCirc - (health.score / 100) * ringCirc;
@@ -438,6 +491,11 @@ function renderDashboard() {
   <div class="card" style="margin-bottom:18px;">
     <div class="card-title-row"><h3>Net Worth Trend</h3><span class="card-sub">Reconstructed from your transaction history</span></div>
     <div class="chart-box chart-box-lg"><canvas id="chartNetWorthTrend"></canvas></div>
+    <p class="form-hint" style="margin-top:10px;margin-bottom:0;">
+      <i class="fa-solid ${forecast.avgMonthlyNet >= 0 ? 'fa-arrow-trend-up text-positive' : 'fa-arrow-trend-down text-negative'}"></i>
+      Dashed line: projected forward at your recent average of <strong>${forecast.avgMonthlyNet >= 0 ? '+' : '-'}${formatMoney(Math.abs(forecast.avgMonthlyNet))}/mo</strong> —
+      about <strong>${formatMoney(forecast.points[forecast.points.length - 1].netWorth)}</strong> by ${forecast.points[forecast.points.length - 1].label}, if that pace continues.
+    </p>
   </div>
 
   <div class="quick-actions-row" style="margin-bottom:18px;">
@@ -520,7 +578,7 @@ function budgetProgressItem(b) {
   const pct = b.progress;
   const cls = b.over ? 'over' : (pct > 85 ? 'warn' : '');
   return `<div class="bp-item">
-    <div class="bp-top"><span class="bp-name">${escapeHtml(b.budget.name)}</span><span class="bp-figs">${formatMoney(b.spent)} / ${formatMoney(b.allocated)}</span></div>
+    <div class="bp-top"><span class="bp-name">${escapeHtml(b.budget.name)}</span><span class="bp-figs">${formatMoney(b.spent)} / ${formatMoney(b.effectiveAllocated)}</span></div>
     <div class="progress thin"><div class="progress-fill ${cls}" style="width:${pct}%"></div></div>
   </div>`;
 }
@@ -541,9 +599,26 @@ function billUpcomingItem(b) {
   </div>`;
 }
 
+/** Builds the combined labels + padded actual/projected arrays that
+ *  Charts.renderAreaWithForecast needs, from a historical netWorthTimeline()
+ *  result and a forecastNetWorth() result. Shared by the dashboard and
+ *  Analytics page net worth charts so the padding logic lives in one place. */
+function buildNetWorthForecastChartData(historicalPoints, forecast) {
+  const histLabels = historicalPoints.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date));
+  const forecastLabels = forecast.points.map(p => formatDate(p.date));
+  const histData = historicalPoints.map(p => p.netWorth);
+  const actualData = [...histData, ...forecast.points.map(() => null)];
+  const projectedData = histData.map(() => null);
+  projectedData[projectedData.length - 1] = histData[histData.length - 1];
+  forecast.points.forEach(p => projectedData.push(p.netWorth));
+  return { labels: [...histLabels, ...forecastLabels], actualData, projectedData };
+}
+
 function renderDashboardCharts() {
   const nwt = Analytics.netWorthTimeline(30);
-  Charts.renderArea('chartNetWorthTrend', nwt.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date)), { label: 'Net Worth', data: nwt.map(p => p.netWorth) }, getCss('--gold'));
+  const forecast = Analytics.forecastNetWorth(6, 3);
+  const nw = buildNetWorthForecastChartData(nwt, forecast);
+  Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
   const cf = Analytics.cashFlow(6);
   Charts.renderLine('chartCashFlow', cf.map(m => m.label), [
@@ -737,7 +812,9 @@ function renderTransactions() {
       <option value="">All Wallets</option>
       ${Wallets.getWallets().map(w => `<option value="${w.id}" ${f.walletId===w.id?'selected':''}>${w.name}</option>`).join('')}
     </select>
-    ${(f.query||f.type||f.category||f.walletId) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
+    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -759,7 +836,7 @@ function txTableRow(t) {
   return `
   <tr>
     <td class="text-mid">${formatDate(t.date)}</td>
-    <td><strong>${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}</td>
+    <td><strong>${t.flagged ? '<i class="fa-solid fa-flag" style="color:var(--gold);font-size:11px;margin-right:5px;" title="Flagged for review"></i>' : ''}${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}${(t.tags||[]).length ? `<div class="tx-row-tags">${t.tags.map(tag => `<span class="tx-tag-chip" data-action="filter-by-tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</span>`).join('')}</div>` : ''}</td>
     <td>${t.category ? `<span class="badge badge-neutral">${escapeHtml(t.category)}</span>` : '—'}</td>
     <td>${walletChip(wallet)}${toWallet ? ' → ' + walletChip(toWallet) : ''}</td>
     <td><span class="badge ${badgeClassForType(t.type)}"><i class="${meta.icon}"></i> ${cap(t.type)}</span></td>
@@ -852,6 +929,13 @@ function transactionFormHtml(t = null, presetType = 'expense') {
       <label class="form-label">Notes</label>
       <textarea class="form-textarea" name="notes" placeholder="Optional notes...">${t ? escapeHtml(t.notes) : ''}</textarea>
     </div>
+    <div class="form-group">
+      <label class="form-label">Tags</label>
+      <input class="form-input" id="tagInputField" placeholder="Type a tag and press Enter" list="existingTagsList">
+      <datalist id="existingTagsList">${Txns.getAllTags().map(tag => `<option value="${escapeHtml(tag)}">`).join('')}</datalist>
+      <div class="tag-input-list" id="txTagsList"></div>
+      <input type="hidden" name="tags" id="txTagsHidden" value="${t && t.tags ? escapeHtml(t.tags.join(',')) : ''}">
+    </div>
   </form>`;
 }
 
@@ -890,17 +974,55 @@ function wireTxFormInteractivity() {
       if (suggested && type !== 'transfer') document.getElementById('walletSelect').value = suggested;
     });
   });
+  wireTagInput();
+}
+
+function wireTagInput() {
+  const hidden = document.getElementById('txTagsHidden');
+  const list = document.getElementById('txTagsList');
+  const input = document.getElementById('tagInputField');
+  if (!hidden || !list || !input) return;
+  let tags = hidden.value ? hidden.value.split(',').filter(Boolean) : [];
+  const renderChips = () => {
+    list.innerHTML = tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}<i class="fa-solid fa-xmark" data-tag="${escapeHtml(tag)}"></i></span>`).join('');
+    hidden.value = tags.join(',');
+    list.querySelectorAll('i').forEach(el => el.addEventListener('click', () => {
+      tags = tags.filter(t => t !== el.dataset.tag);
+      renderChips();
+    }));
+  };
+  const addFromInput = () => {
+    const val = input.value.trim().replace(/,$/, '');
+    if (val && !tags.includes(val)) { tags.push(val); renderChips(); }
+    input.value = '';
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addFromInput(); }
+  });
+  input.addEventListener('blur', addFromInput);
+  renderChips();
 }
 
 function saveTxFromForm(id) {
   const form = document.getElementById('txForm');
   const fd = new FormData(form);
   const data = Object.fromEntries(fd.entries());
+  data.tags = (data.tags || '').split(',').map(s => s.trim()).filter(Boolean);
   if (!data.amount || Number(data.amount) <= 0) { toast('Please enter a valid amount.', 'error'); return; }
   if (!data.walletId) { toast('Please select a wallet.', 'error'); return; }
   if (data.type === 'transfer' && data.walletId === data.toWalletId) { toast('Source and destination wallets must differ.', 'error'); return; }
-  if (id) { Txns.updateTransaction(id, data); toast('Transaction updated.', 'success'); }
-  else { Txns.createTransaction(data); toast('Transaction added.', 'success'); }
+  if (id) {
+    Txns.updateTransaction(id, data);
+    toast('Transaction updated.', 'success');
+  } else {
+    // Automation rules only run on new transactions — applying them on
+    // every edit too would silently re-force fields the user just
+    // deliberately changed, which is the opposite of what editing means.
+    const ruled = Automation.applyRules(data);
+    Object.assign(data, { category: ruled.category, walletId: ruled.walletId, tags: ruled.tags, flagged: ruled.flagged });
+    Txns.createTransaction(data);
+    toast(ruled.appliedRuleNames.length ? `Transaction added. Rule applied: ${ruled.appliedRuleNames.join(', ')}.` : 'Transaction added.', 'success');
+  }
   closeModal();
   rerender();
 }
@@ -990,7 +1112,7 @@ function saveTransferFromForm() {
    ============================================================ */
 function renderBudgets() {
   const summaries = Budgets.allBudgetSummaries();
-  const totals = summaries.reduce((acc, b) => { acc.allocated += b.allocated; acc.spent += b.spent; return acc; }, { allocated: 0, spent: 0 });
+  const totals = summaries.reduce((acc, b) => { acc.allocated += b.effectiveAllocated; acc.spent += b.spent; return acc; }, { allocated: 0, spent: 0 });
   const mode = state.settings.budgetMode;
   const monthIncome = Analytics.dashboardTotals().income || Wallets.netWorth();
 
@@ -1033,12 +1155,13 @@ function budgetCardHtml(b) {
         <button class="icon-btn btn-icon-only" data-action="budget-menu" data-id="${b.budget.id}"><i class="fa-solid fa-ellipsis-vertical"></i></button>
       </div>
     </div>
-    <div class="text-mid" style="font-size:11.5px;margin-bottom:10px;">${b.budget.period}${b.over ? ' · <span class="text-negative">Over budget</span>' : ''}</div>
+    <div class="text-mid" style="font-size:11.5px;margin-bottom:10px;">${b.budget.period}${b.over ? ' · <span class="text-negative">Over budget</span>' : ''}${b.budget.rolloverEnabled ? ' · <i class="fa-solid fa-arrow-rotate-right" style="font-size:9px;"></i> Rollover on' : ''}</div>
     <div class="progress" style="margin-bottom:10px;"><div class="progress-fill ${cls}" style="width:${b.progress}%"></div></div>
     <div style="display:flex;justify-content:space-between;font-size:12.5px;">
       <span class="text-mid">Spent <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.spent)}</strong></span>
-      <span class="text-mid">of <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.allocated)}</strong></span>
+      <span class="text-mid">of <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.effectiveAllocated)}</strong></span>
     </div>
+    ${b.carry ? `<div style="margin-top:4px;font-size:11px;" class="${b.carry<0?'text-negative':'text-positive'}"><i class="fa-solid fa-arrow-rotate-right" style="font-size:9px;"></i> ${b.carry<0?'-':'+'}${formatMoney(Math.abs(b.carry))} carried from last month</div>` : ''}
     <div style="margin-top:6px;font-size:12px;" class="${b.remaining<0?'text-negative':'text-positive'}">${b.remaining<0 ? formatMoney(Math.abs(b.remaining)) + ' over' : formatMoney(b.remaining) + ' remaining'}</div>
   </div>`;
 }
@@ -1064,23 +1187,35 @@ function budgetFormHtml(b = null) {
     </div>
     <div class="form-group">
       <label class="form-label">Period</label>
-      <select class="form-select" name="period">
+      <select class="form-select" name="period" id="budgetPeriodSelect">
         ${['Monthly','Weekly','Biweekly','15th Cutoff','30th Cutoff','Custom'].map(p => `<option value="${p}" ${b && b.period===p?'selected':''}>${p}</option>`).join('')}
       </select>
     </div>
+    <div class="form-toggle-row" id="budgetRolloverRow" style="${b && b.period !== 'Monthly' ? 'display:none;' : ''}">
+      <div><span class="form-label" style="margin:0;">Roll Over Unused Budget</span><div class="form-hint">Carry leftover (or overspent) amount into next month. Monthly budgets only.</div></div>
+      <label class="switch"><input type="checkbox" name="rolloverEnabled" ${b && b.rolloverEnabled ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    ${b && b.rolloverEnabled && b.period === 'Monthly' && b.rolloverCarry ? `<p class="form-hint" style="margin-top:-6px;">Currently carrying <strong class="${b.rolloverCarry<0?'text-negative':'text-positive'}">${b.rolloverCarry<0?'-':'+'}${formatMoney(Math.abs(b.rolloverCarry))}</strong> into this month.</p>` : ''}
   </form>`;
 }
 
 function openBudgetForm(existing = null) {
-  const doOpen = () => openModal(existing ? 'Edit Budget' : 'New Budget', budgetFormHtml(existing), `
+  const doOpen = () => {
+    openModal(existing ? 'Edit Budget' : 'New Budget', budgetFormHtml(existing), `
     <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
     <button class="btn btn-primary" data-action="save-budget" data-id="${existing ? existing.id : ''}"><i class="fa-solid fa-check"></i> ${existing ? 'Save' : 'Create Budget'}</button>
   `);
+    document.getElementById('budgetPeriodSelect').addEventListener('change', (e) => {
+      document.getElementById('budgetRolloverRow').style.display = e.target.value === 'Monthly' ? '' : 'none';
+    });
+  };
   if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
 }
 function saveBudgetFromForm(id) {
   const form = document.getElementById('budgetForm');
-  const data = Object.fromEntries(new FormData(form).entries());
+  const fd = new FormData(form);
+  const data = Object.fromEntries(fd.entries());
+  data.rolloverEnabled = fd.get('rolloverEnabled') === 'on';
   if (!data.category || !data.allocated) { toast('Please complete all required fields.', 'error'); return; }
   const duplicate = Budgets.getBudgets().find(b => b.id !== id && b.category === data.category && b.period === data.period);
   if (duplicate) { toast(`"${duplicate.name}" already budgets ${data.category} for ${data.period} — edit that one instead of creating a duplicate (duplicates would combine spending).`, 'error'); return; }
@@ -1307,11 +1442,22 @@ function saveContributionFromForm(id) {
 function renderBills() {
   const bills = Bills.getBills();
   const summary = Bills.billsSummary();
+  const dismissed = new Set(state.dismissedRecurringKeys || []);
+  const detected = Analytics.detectRecurringCharges().filter(d => !dismissed.has(d.key));
   return `
   <div class="page-head">
     <div><h1>Bills</h1><p>${summary.upcoming} upcoming · ${summary.late} late · ${formatMoney(summary.totalDue)} due</p></div>
     <div class="page-head-actions"><button class="btn btn-primary" data-action="add-bill"><i class="fa-solid fa-plus"></i> New Bill</button></div>
   </div>
+  ${detected.length ? `
+  <div class="card" style="margin-bottom:20px;border-color:rgba(230,180,80,0.25);">
+    <div class="card-title-row">
+      <h3 style="font-size:14px;"><i class="fa-solid fa-magnifying-glass-dollar" style="color:var(--gold);margin-right:6px;"></i>Detected Recurring Charges</h3>
+      <span class="card-sub">${detected.length} found</span>
+    </div>
+    <p class="form-hint" style="margin-bottom:14px;">These expenses repeat on a regular schedule but aren't tracked as a Bill yet — spotting subscriptions you might've forgotten about.</p>
+    ${detected.map(recurringChargeCardHtml).join('')}
+  </div>` : ''}
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Bill</th><th>Category</th><th>Wallet</th><th>Due Date</th><th>Recurrence</th><th>Status</th><th style="text-align:right;">Amount</th><th></th></tr></thead>
@@ -1319,6 +1465,31 @@ function renderBills() {
       ${bills.length ? bills.map(billRowHtml).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-solid fa-file-invoice-dollar"></i>No bills tracked yet.</div></td></tr>`}
       </tbody>
     </table>
+  </div>`;
+}
+
+/** Bills only support Weekly/Monthly/Yearly (+ semi-monthly cutoffs) recurrence,
+ *  so a detected biweekly or quarterly cadence maps to its closest supported
+ *  option — the recurrence dropdown stays fully editable before saving, so
+ *  this is just a reasonable starting point, not a silent decision. */
+function billRecurrenceForCadence(cadenceKey) {
+  return { weekly: 'Weekly', biweekly: 'Weekly', monthly: 'Monthly', quarterly: 'Monthly', yearly: 'Yearly' }[cadenceKey] || 'Monthly';
+}
+
+function recurringChargeCardHtml(d) {
+  const confBadge = d.confidence === 'high' ? 'badge-mint' : 'badge-amber';
+  return `
+  <div class="recurring-charge-row">
+    <div class="rc-icon"><i class="fa-solid fa-rotate"></i></div>
+    <div class="rc-info">
+      <div class="rc-name">${escapeHtml(d.name)} <span class="badge ${confBadge}" style="font-size:9.5px;">${d.confidence === 'high' ? 'Likely' : 'Possible'}</span></div>
+      <div class="rc-meta">${d.cadenceLabel} · ${d.occurrences} charges seen · last on ${formatDate(d.lastDate)} · ~${formatMoney(d.monthlyCost)}/mo</div>
+    </div>
+    <div class="rc-amount mono">${formatMoney(d.amount)}</div>
+    <div class="rc-actions">
+      <button class="btn btn-secondary btn-sm" data-action="convert-recurring-to-bill" data-key="${d.key}"><i class="fa-solid fa-file-invoice-dollar"></i> Convert to Bill</button>
+      <button class="icon-btn btn-icon-only" data-action="dismiss-recurring" data-key="${d.key}" title="Dismiss"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+    </div>
   </div>`;
 }
 function billRowHtml(b) {
@@ -1383,9 +1554,10 @@ function billFormHtml(b = null) {
   </form>`;
 }
 function openBillForm(existing = null) {
-  const doOpen = () => openModal(existing?'Edit Bill':'New Bill', billFormHtml(existing), `
+  const isEdit = !!existing?.id;
+  const doOpen = () => openModal(isEdit?'Edit Bill':'New Bill', billFormHtml(existing), `
     <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
-    <button class="btn btn-primary" data-action="save-bill" data-id="${existing?existing.id:''}"><i class="fa-solid fa-check"></i> ${existing?'Save':'Create Bill'}</button>`);
+    <button class="btn btn-primary" data-action="save-bill" data-id="${isEdit?existing.id:''}"><i class="fa-solid fa-check"></i> ${isEdit?'Save':'Create Bill'}</button>`);
   if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen,60); } else doOpen();
 }
 function saveBillFromForm(id) {
@@ -1462,6 +1634,7 @@ function renderReports() {
     ${reportCardHtml('fa-solid fa-wallet', 'blue', 'Wallet Report', 'Balances and status across all your wallets.', 'wallet')}
     ${reportCardHtml('fa-solid fa-arrow-up', 'coral', 'Expense Report', 'Where your money went, broken down by category.', 'expense')}
     ${reportCardHtml('fa-solid fa-arrow-down', 'mint', 'Income Report', 'All income sources for a given date range.', 'income')}
+    ${reportCardHtml('fa-solid fa-tags', 'blue', 'Tag Report', 'Spending broken down by the tags you\u2019ve added to transactions.', 'tags')}
     ${reportCardHtml('fa-solid fa-sliders', 'amber', 'Budget Report', 'Allocated vs spent across all active budgets.', 'budget')}
     ${reportCardHtml('fa-solid fa-piggy-bank', 'violet', 'Savings Report', 'Progress across all your savings goals.', 'savings')}
   </div>`;
@@ -1483,6 +1656,7 @@ function openReportModal(key) {
   else if (key === 'wallet') report = Reports.generateWalletReport();
   else if (key === 'expense') report = Reports.generateExpenseReport(null, null);
   else if (key === 'income') report = Reports.generateIncomeReport(null, null);
+  else if (key === 'tags') report = Reports.generateTagReport(null, null);
   else if (key === 'budget') report = Reports.generateBudgetReport();
   else if (key === 'savings') report = Reports.generateSavingsReport();
 
@@ -1514,8 +1688,9 @@ function reportPreviewHtml(report) {
     </tbody></table></div>`;
   }
   if (report.categories) {
-    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th style="text-align:right;">Amount</th></tr></thead><tbody>
-      ${report.categories.map(c => `<tr><td>${c.category}</td><td style="text-align:right;" class="mono">${formatMoney(c.amount)}</td></tr>`).join('') || '<tr><td colspan="2"><div class="table-empty">No data.</div></td></tr>'}
+    const label = report.title === 'Tag Report' ? 'Tag' : 'Category';
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>${label}</th><th style="text-align:right;">Amount</th></tr></thead><tbody>
+      ${report.categories.map(c => `<tr><td>${report.title === 'Tag Report' ? '#' : ''}${c.category}</td><td style="text-align:right;" class="mono">${formatMoney(c.amount)}</td></tr>`).join('') || '<tr><td colspan="2"><div class="table-empty">No data.</div></td></tr>'}
     </tbody></table></div>`;
   }
   if (report.sources) {
@@ -1525,7 +1700,7 @@ function reportPreviewHtml(report) {
   }
   if (report.budgets) {
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Budget</th><th style="text-align:right;">Allocated</th><th style="text-align:right;">Spent</th><th style="text-align:right;">Remaining</th></tr></thead><tbody>
-      ${report.budgets.map(b => `<tr><td>${b.budget.name}</td><td style="text-align:right;" class="mono">${formatMoney(b.allocated)}</td><td style="text-align:right;" class="mono">${formatMoney(b.spent)}</td><td style="text-align:right;" class="mono">${formatMoney(b.remaining)}</td></tr>`).join('') || '<tr><td colspan="4"><div class="table-empty">No budgets.</div></td></tr>'}
+      ${report.budgets.map(b => `<tr><td>${b.budget.name}</td><td style="text-align:right;" class="mono">${formatMoney(b.effectiveAllocated)}</td><td style="text-align:right;" class="mono">${formatMoney(b.spent)}</td><td style="text-align:right;" class="mono">${formatMoney(b.remaining)}</td></tr>`).join('') || '<tr><td colspan="4"><div class="table-empty">No budgets.</div></td></tr>'}
     </tbody></table></div>`;
   }
   if (report.goals) {
@@ -1569,7 +1744,9 @@ function renderAnalytics() {
 }
 function renderAnalyticsCharts() {
   const nwt = Analytics.netWorthTimeline(60);
-  Charts.renderArea('anChartNetWorth', nwt.map(p => p.date === 'Start' ? 'Start' : formatDate(p.date)), { label: 'Net Worth', data: nwt.map(p => p.netWorth) }, getCss('--gold'));
+  const nwForecast = Analytics.forecastNetWorth(6, 3);
+  const nw = buildNetWorthForecastChartData(nwt, nwForecast);
+  Charts.renderAreaWithForecast('anChartNetWorth', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
   const ie = Analytics.incomeVsExpenseByMonth(6);
   Charts.renderBar('anChartIncomeExpense', ie.map(m => m.label), [
@@ -1614,6 +1791,7 @@ function renderSettings() {
   <div class="page-head"><div><h1>Settings</h1><p>Configure your preferences, categories, and data.</p></div></div>
   <div class="tabs" id="settingsTabs">
     <div class="tab-item active" data-tab="general">General</div>
+    <div class="tab-item" data-tab="security">Security</div>
     <div class="tab-item" data-tab="categories">Categories</div>
     <div class="tab-item" data-tab="walletTypes">Wallet Types</div>
     <div class="tab-item" data-tab="automation">Automation Rules</div>
@@ -1624,6 +1802,15 @@ function renderSettings() {
 
 function settingsGeneralPanel(s) {
   return `
+  <div class="card" id="installAppCard" ${deferredInstallPrompt ? '' : 'hidden'} style="max-width:640px;margin-bottom:16px;border-color:rgba(95,227,168,0.25);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div class="form-label" style="margin-bottom:2px;"><i class="fa-solid fa-arrow-down-to-bracket" style="margin-right:6px;color:var(--mint);"></i>Install Ledger</div>
+        <div class="form-hint">Add it to your home screen or apps list — opens in its own window, works offline.</div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="doInstallAppBtn"><i class="fa-solid fa-download"></i> Install</button>
+    </div>
+  </div>
   <div class="card" style="max-width:640px;">
     <div class="form-group"><label class="form-label">Owner Name</label><input class="form-input" id="setOwnerName" value="${escapeHtml(s.ownerName)}"></div>
     <div class="form-row">
@@ -1649,6 +1836,51 @@ function settingsGeneralPanel(s) {
     <button class="btn btn-primary" id="saveGeneralSettingsBtn" style="margin-top:10px;"><i class="fa-solid fa-check"></i> Save Settings</button>
   </div>`;
 }
+
+function settingsSecurityPanel() {
+  const cfg = Lock.getLockConfig();
+  const bioSupported = Lock.webAuthnSupported();
+  if (!Lock.cryptoAvailable()) {
+    return `
+    <div class="card" style="max-width:640px;">
+      <div class="form-toggle-row">
+        <div><span class="form-label" style="margin:0;">App Lock</span><div class="form-hint">Require a PIN to open the app on this device</div></div>
+        <label class="switch"><input type="checkbox" disabled></label>
+      </div>
+      <p class="form-hint" style="margin-top:8px;color:var(--coral);">App Lock needs a secure connection (HTTPS, or a local server like <code>localhost</code>) to hash your PIN — it can't run when this file is opened directly from disk. Serve the app over HTTP(S) to enable this.</p>
+    </div>`;
+  }
+  return `
+  <div class="card" style="max-width:640px;">
+    <div class="form-toggle-row">
+      <div><span class="form-label" style="margin:0;">App Lock</span><div class="form-hint">Require a PIN to open the app on this device</div></div>
+      <label class="switch"><input type="checkbox" id="setLockEnabled" ${cfg.enabled ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    ${cfg.enabled ? `
+    <div class="form-row" style="margin-top:14px;">
+      <div class="form-group">
+        <label class="form-label">Auto-Lock After</label>
+        <select class="form-select" id="setAutoLockMinutes">
+          ${[1,2,5,10,15,30,0].map(m => `<option value="${m}" ${cfg.autoLockMinutes===m?'selected':''}>${m === 0 ? 'Never (manual only)' : m + ' minute' + (m>1?'s':'') + ' idle'}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+    <div class="form-toggle-row" style="margin-top:4px;">
+      <div>
+        <span class="form-label" style="margin:0;">Change PIN</span>
+        <div class="form-hint">Update your 4-digit unlock PIN</div>
+      </div>
+      <button class="btn btn-secondary btn-sm" id="changePinBtn"><i class="fa-solid fa-key"></i> Change</button>
+    </div>
+    ${bioSupported ? `
+    <div class="form-toggle-row">
+      <div><span class="form-label" style="margin:0;">Biometric Unlock</span><div class="form-hint">Use Face/Touch ID or your device's biometrics as a shortcut — PIN always works as backup</div></div>
+      <label class="switch"><input type="checkbox" id="setBiometricEnabled" ${Lock.isBiometricEnabled() ? 'checked' : ''}><span class="slider"></span></label>
+    </div>` : `<p class="form-hint">Biometric unlock isn't available on this device/browser.</p>`}
+    <button class="btn btn-ghost" id="turnOffLockBtn" style="margin-top:10px;color:var(--coral);"><i class="fa-solid fa-lock-open"></i> Turn Off App Lock</button>
+    ` : `<p class="form-hint" style="margin-top:8px;">When enabled, you'll need a PIN to open the app, and it'll auto-lock again after a period of inactivity.</p>`}
+  </div>`;
+}
 function settingsCategoriesPanel() {
   return `
   <div class="card" style="max-width:720px;">
@@ -1670,9 +1902,10 @@ function settingsWalletTypesPanel() {
 function settingsAutomationPanel() {
   const rules = Txns.getRules();
   const wallets = Wallets.getWallets({ includeArchived: false });
+  const autoRules = Automation.getRules();
   return `
-  <div class="card" style="max-width:640px;">
-    <div class="card-title-row"><h3 style="font-size:14px;">Automation Rules</h3></div>
+  <div class="card" style="max-width:700px;margin-bottom:18px;">
+    <div class="card-title-row"><h3 style="font-size:14px;">Default Wallets by Category</h3></div>
     <p class="form-hint" style="margin-bottom:14px;">When adding a transaction under a matching category, the wallet below is auto-suggested.</p>
     ${rules.length ? rules.map(r => `
       <div class="form-row" style="grid-template-columns:1fr 1fr auto;align-items:center;margin-bottom:10px;">
@@ -1685,29 +1918,253 @@ function settingsAutomationPanel() {
       <select class="form-select" id="newRuleWallet">${wallets.map(w=>`<option value="${w.id}">${w.name}</option>`).join('')}</select>
     </div>
     <button class="btn btn-secondary" id="addRuleBtn" style="margin-top:10px;"><i class="fa-solid fa-plus"></i> Add Rule</button>
+  </div>
+
+  <div class="card" style="max-width:700px;">
+    <div class="card-title-row">
+      <h3 style="font-size:14px;">Automation Rules</h3>
+      <button class="btn btn-ghost btn-sm" id="runRulesOnExistingBtn" ${autoRules.length ? '' : 'disabled'}><i class="fa-solid fa-rotate"></i> Run on Existing</button>
+    </div>
+    <p class="form-hint" style="margin-bottom:14px;">Automatically set a category, wallet, tag, or review flag on new transactions that match conditions you define — e.g. "If merchant contains Netflix, set category to Subscriptions." Rules run in order on new transactions only; use "Run on Existing" to apply them retroactively.</p>
+    <div id="automationRulesList">
+      ${autoRules.length ? autoRules.map(automationRuleCardHtml).join('') : emptyState('fa-solid fa-robot', 'No automation rules yet', 'Add one below to start automating categorization.')}
+    </div>
+    <button class="btn btn-secondary" id="addAutomationRuleBtn" style="margin-top:12px;"><i class="fa-solid fa-plus"></i> Add Rule</button>
   </div>`;
 }
+
+function automationRuleCardHtml(rule) {
+  const condSummary = rule.conditions.map(c => {
+    const field = Automation.FIELDS.find(f => f.key === c.field)?.label || c.field;
+    const opType = Automation.FIELDS.find(f => f.key === c.field)?.type || 'text';
+    const op = (Automation.OPERATORS[opType] || Automation.OPERATORS.text).find(o => o.key === c.operator)?.label || c.operator;
+    return `${field} ${op} "${c.value}"`;
+  }).join(rule.matchType === 'any' ? ' OR ' : ' AND ');
+  const actionSummary = rule.actions.map(a => {
+    const label = Automation.ACTION_TYPES.find(t => t.key === a.type)?.label || a.type;
+    if (a.type === 'setWallet') { const w = Wallets.getWallet(a.value); return `${label} ${w ? w.name : '—'}`; }
+    return a.value ? `${label} "${a.value}"` : label;
+  }).join(', ');
+  return `
+  <div class="automation-rule-card ${rule.enabled ? '' : 'disabled'}">
+    <div class="automation-rule-top">
+      <div style="min-width:0;">
+        <div class="automation-rule-name">${escapeHtml(rule.name)}</div>
+        <div class="automation-rule-summary">If ${escapeHtml(condSummary)} \u2192 ${escapeHtml(actionSummary)}</div>
+      </div>
+      <div class="automation-rule-controls">
+        <label class="switch"><input type="checkbox" class="toggle-automation-rule" data-id="${rule.id}" ${rule.enabled ? 'checked' : ''}><span class="slider"></span></label>
+        <button class="icon-btn btn-icon-only" data-action="edit-automation-rule" data-id="${rule.id}"><i class="fa-solid fa-pen" style="font-size:11px;"></i></button>
+        <button class="icon-btn btn-icon-only" data-action="delete-automation-rule" data-id="${rule.id}"><i class="fa-solid fa-trash" style="font-size:11px;"></i></button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function rerenderAutomationPanel() {
+  document.getElementById('settingsPanel').innerHTML = settingsAutomationPanel();
+  wireSettingsPanel('automation');
+}
+
+/* ---- Automation rule builder modal ---- */
+let ruleDraft = null;
+
+function openAutomationRuleForm(existing = null) {
+  ruleDraft = existing
+    ? JSON.parse(JSON.stringify(existing))
+    : { name: '', matchType: 'all', conditions: [{ field: 'title', operator: 'contains', value: '' }], actions: [{ type: 'setCategory', value: '' }] };
+  const doOpen = () => {
+    openModal(existing ? 'Edit Rule' : 'New Automation Rule', `
+      <div class="form-group"><label class="form-label">Rule Name</label><input class="form-input" id="ruleNameInput" placeholder="e.g. Netflix \u2192 Subscriptions" value="${escapeHtml(ruleDraft.name)}"></div>
+      <div class="form-group">
+        <label class="form-label">Match</label>
+        <select class="form-select" id="ruleMatchType" style="max-width:240px;">
+          <option value="all" ${ruleDraft.matchType === 'all' ? 'selected' : ''}>ALL conditions (AND)</option>
+          <option value="any" ${ruleDraft.matchType === 'any' ? 'selected' : ''}>ANY condition (OR)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-label">If\u2026</label>
+        <div id="ruleConditionsList"></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="addConditionBtn" style="margin-top:6px;"><i class="fa-solid fa-plus"></i> Add Condition</button>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Then\u2026</label>
+        <div id="ruleActionsList"></div>
+        <button type="button" class="btn btn-ghost btn-sm" id="addActionBtn" style="margin-top:6px;"><i class="fa-solid fa-plus"></i> Add Action</button>
+      </div>
+    `, `
+      <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+      <button class="btn btn-primary" id="saveRuleBtn"><i class="fa-solid fa-check"></i> ${existing ? 'Save' : 'Create Rule'}</button>
+    `, { size: 'modal-lg' });
+    renderRuleConditions();
+    renderRuleActions();
+    document.getElementById('addConditionBtn').addEventListener('click', () => {
+      ruleDraft.conditions.push({ field: 'title', operator: 'contains', value: '' });
+      renderRuleConditions();
+    });
+    document.getElementById('addActionBtn').addEventListener('click', () => {
+      ruleDraft.actions.push({ type: 'setCategory', value: '' });
+      renderRuleActions();
+    });
+    document.getElementById('saveRuleBtn').addEventListener('click', () => saveAutomationRuleForm(existing ? existing.id : null));
+  };
+  if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
+}
+
+function renderRuleConditions() {
+  const wrap = document.getElementById('ruleConditionsList');
+  wrap.innerHTML = ruleDraft.conditions.map((c, i) => conditionRowHtml(c, i)).join('');
+  wrap.querySelectorAll('.rule-field-select').forEach(sel => sel.addEventListener('change', () => {
+    const i = Number(sel.dataset.idx);
+    const newType = Automation.FIELDS.find(f => f.key === sel.value)?.type || 'text';
+    const oldType = Automation.FIELDS.find(f => f.key === ruleDraft.conditions[i].field)?.type || 'text';
+    ruleDraft.conditions[i].field = sel.value;
+    if (newType !== oldType) { ruleDraft.conditions[i].operator = (Automation.OPERATORS[newType] || Automation.OPERATORS.text)[0].key; ruleDraft.conditions[i].value = ''; }
+    renderRuleConditions();
+  }));
+  wrap.querySelectorAll('.rule-operator-select').forEach(sel => sel.addEventListener('change', () => { ruleDraft.conditions[Number(sel.dataset.idx)].operator = sel.value; }));
+  wrap.querySelectorAll('.rule-value-input').forEach(el => el.addEventListener('input', () => { ruleDraft.conditions[Number(el.dataset.idx)].value = el.value; }));
+  wrap.querySelectorAll('.rule-remove-condition').forEach(btn => btn.addEventListener('click', () => {
+    ruleDraft.conditions.splice(Number(btn.dataset.idx), 1);
+    renderRuleConditions();
+  }));
+}
+
+function conditionRowHtml(cond, i) {
+  const type = Automation.FIELDS.find(f => f.key === cond.field)?.type || 'text';
+  const ops = Automation.OPERATORS[type] || Automation.OPERATORS.text;
+  return `
+  <div class="rule-row">
+    <select class="form-select rule-field-select" data-idx="${i}">
+      ${Automation.FIELDS.map(f => `<option value="${f.key}" ${cond.field === f.key ? 'selected' : ''}>${f.label}</option>`).join('')}
+    </select>
+    <select class="form-select rule-operator-select" data-idx="${i}">
+      ${ops.map(o => `<option value="${o.key}" ${cond.operator === o.key ? 'selected' : ''}>${o.label}</option>`).join('')}
+    </select>
+    ${conditionValueInputHtml(cond, type, i)}
+    <button type="button" class="icon-btn btn-icon-only rule-remove-condition" data-idx="${i}"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+  </div>`;
+}
+
+function conditionValueInputHtml(cond, type, i) {
+  if (type === 'select') return `<select class="form-select rule-value-input" data-idx="${i}">${state.categories.map(c => `<option value="${c.name}" ${cond.value === c.name ? 'selected' : ''}>${c.name}</option>`).join('')}</select>`;
+  if (type === 'type') return `<select class="form-select rule-value-input" data-idx="${i}">${['income','expense','transfer','adjustment','refund'].map(t => `<option value="${t}" ${cond.value === t ? 'selected' : ''}>${cap(t)}</option>`).join('')}</select>`;
+  if (type === 'paymentMethod') return `<select class="form-select rule-value-input" data-idx="${i}">${PAYMENT_METHODS.map(p => `<option value="${p}" ${cond.value === p ? 'selected' : ''}>${p}</option>`).join('')}</select>`;
+  if (type === 'number') return `<input class="form-input rule-value-input" data-idx="${i}" type="number" step="0.01" value="${cond.value || ''}" placeholder="0.00">`;
+  return `<input class="form-input rule-value-input" data-idx="${i}" type="text" value="${escapeHtml(cond.value || '')}" placeholder="value">`;
+}
+
+function renderRuleActions() {
+  const wrap = document.getElementById('ruleActionsList');
+  wrap.innerHTML = ruleDraft.actions.map((a, i) => actionRowHtml(a, i)).join('');
+  wrap.querySelectorAll('.rule-action-type-select').forEach(sel => sel.addEventListener('change', () => {
+    const i = Number(sel.dataset.idx);
+    ruleDraft.actions[i].type = sel.value;
+    ruleDraft.actions[i].value = '';
+    renderRuleActions();
+  }));
+  wrap.querySelectorAll('.rule-action-value-input').forEach(el => el.addEventListener('input', () => { ruleDraft.actions[Number(el.dataset.idx)].value = el.value; }));
+  wrap.querySelectorAll('.rule-remove-action').forEach(btn => btn.addEventListener('click', () => {
+    ruleDraft.actions.splice(Number(btn.dataset.idx), 1);
+    renderRuleActions();
+  }));
+}
+
+function actionRowHtml(action, i) {
+  return `
+  <div class="rule-row">
+    <select class="form-select rule-action-type-select" data-idx="${i}">
+      ${Automation.ACTION_TYPES.map(a => `<option value="${a.key}" ${action.type === a.key ? 'selected' : ''}>${a.label}</option>`).join('')}
+    </select>
+    ${actionValueInputHtml(action, i)}
+    <button type="button" class="icon-btn btn-icon-only rule-remove-action" data-idx="${i}"><i class="fa-solid fa-xmark" style="font-size:11px;"></i></button>
+  </div>`;
+}
+
+function actionValueInputHtml(action, i) {
+  if (action.type === 'setCategory') return `<select class="form-select rule-action-value-input" data-idx="${i}">${state.categories.map(c => `<option value="${c.name}" ${action.value === c.name ? 'selected' : ''}>${c.name}</option>`).join('')}</select>`;
+  if (action.type === 'setWallet') {
+    const wallets = Wallets.getWallets({ includeArchived: false });
+    return `<select class="form-select rule-action-value-input" data-idx="${i}">${wallets.map(w => `<option value="${w.id}" ${action.value === w.id ? 'selected' : ''}>${w.name}</option>`).join('')}</select>`;
+  }
+  if (action.type === 'addTag') return `<input class="form-input rule-action-value-input" data-idx="${i}" type="text" value="${escapeHtml(action.value || '')}" placeholder="tag name">`;
+  return `<span class="text-low" style="font-size:12px;flex:1;">No value needed</span>`;
+}
+
+function saveAutomationRuleForm(existingId) {
+  const name = document.getElementById('ruleNameInput').value.trim();
+  const matchType = document.getElementById('ruleMatchType').value;
+  if (!name) { toast('Please name this rule.', 'error'); return; }
+  if (!ruleDraft.conditions.length) { toast('Add at least one condition.', 'error'); return; }
+  if (ruleDraft.conditions.some(c => !c.value)) { toast('Every condition needs a value.', 'error'); return; }
+  if (!ruleDraft.actions.length) { toast('Add at least one action.', 'error'); return; }
+  if (ruleDraft.actions.some(a => a.type !== 'flagForReview' && !a.value)) { toast('Every action needs a value.', 'error'); return; }
+  const payload = { name, matchType, conditions: ruleDraft.conditions, actions: ruleDraft.actions };
+  if (existingId) Automation.updateRule(existingId, payload); else Automation.createRule(payload);
+  toast(existingId ? 'Rule updated.' : 'Rule created.', 'success');
+  closeModal();
+  rerenderAutomationPanel();
+}
+
+function runAutomationRulesOnExisting() {
+  const txns = Txns.getTransactions();
+  let appliedCount = 0;
+  txns.forEach(t => {
+    const ruled = Automation.applyRules(t);
+    if (!ruled.appliedRuleNames.length) return;
+    const changed = ruled.category !== (t.category || null) || ruled.walletId !== t.walletId || ruled.flagged !== !!t.flagged || JSON.stringify(ruled.tags) !== JSON.stringify(t.tags || []);
+    if (changed) {
+      Txns.updateTransaction(t.id, { category: ruled.category, walletId: ruled.walletId, tags: ruled.tags, flagged: ruled.flagged });
+      appliedCount++;
+    }
+  });
+  toast(appliedCount ? `Applied rules to ${appliedCount} existing transaction${appliedCount > 1 ? 's' : ''}.` : 'No existing transactions matched your rules.', 'success');
+  rerender();
+}
 function settingsDataPanel() {
+  const status = Settings.backupStatus();
+  const canPickLocation = !!window.showSaveFilePicker;
+  const statusLine = status.lastBackupAt
+    ? `Last backed up ${status.daysSince === 0 ? 'today' : status.daysSince === 1 ? '1 day ago' : status.daysSince + ' days ago'}`
+    : 'No backup yet';
   return `
   <div class="grid grid-2" style="max-width:900px;">
-    <div class="card">
-      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Export Data</h3>
-      <p class="form-hint" style="margin-bottom:14px;">Download a full backup or specific exports.</p>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        <button class="btn btn-secondary" id="exportBackupJsonBtn"><i class="fa-solid fa-file-code"></i> Export Full Backup (JSON)</button>
-        <button class="btn btn-secondary" id="exportBackupXlsxBtn"><i class="fa-solid fa-file-excel"></i> Export Full Backup (Excel)</button>
-        <button class="btn btn-secondary" id="exportTxCsvBtn"><i class="fa-solid fa-file-csv"></i> Export Transactions (CSV)</button>
+    <div class="card" style="grid-column:1/-1;${status.isStale ? 'border-color:rgba(230,180,80,0.3);' : ''}">
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;"><i class="fa-solid fa-cloud-arrow-up" style="margin-right:6px;color:var(--mint);"></i>Backup Now</h3>
+      <p class="form-hint" style="margin-bottom:6px;">This app only stores data on this device — there's no account or server behind it. Backing up regularly, ideally to a folder your cloud provider (Google Drive, Dropbox, OneDrive) syncs automatically, is the only way to protect against losing it.</p>
+      <p class="form-hint" style="margin-bottom:14px;${status.isStale ? 'color:var(--gold);font-weight:600;' : ''}"><i class="fa-solid ${status.isStale ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i> ${statusLine}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary" id="backupNowEncryptedBtn"><i class="fa-solid fa-lock"></i> Backup Now (Encrypted)</button>
+        <button class="btn btn-secondary" id="backupNowPlainBtn"><i class="fa-solid fa-file-code"></i> Backup Now (Plain JSON)</button>
+      </div>
+      <p class="form-hint" style="margin-top:10px;">${canPickLocation ? 'You\u2019ll be able to choose exactly where to save the file — pick your cloud-synced folder to back it up there directly.' : 'Your browser can\u2019t choose a save location, so this downloads to your default Downloads folder — move it into your cloud-synced folder afterward.'}</p>
+      <div class="form-group" style="margin-top:14px;max-width:280px;">
+        <label class="form-label">Remind Me If Overdue</label>
+        <select class="form-select" id="backupReminderSelect">
+          ${[0,7,14,30].map(d => `<option value="${d}" ${status.reminderDays===d?'selected':''}>${d === 0 ? 'Never' : 'Every ' + d + ' days'}</option>`).join('')}
+        </select>
       </div>
     </div>
     <div class="card">
-      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Import Data</h3>
-      <p class="form-hint" style="margin-bottom:14px;">Restore from a JSON backup, or import transactions from CSV/Excel.</p>
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Other Exports</h3>
+      <p class="form-hint" style="margin-bottom:14px;">Additional formats and partial exports.</p>
       <div style="display:flex;flex-direction:column;gap:8px;">
-        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Full Backup (JSON)<input type="file" id="importJsonInput" accept=".json" hidden></label>
-        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Backup (Excel)<input type="file" id="importXlsxInput" accept=".xlsx,.xls" hidden></label>
+        <button class="btn btn-secondary" id="exportBackupXlsxBtn"><i class="fa-solid fa-file-excel"></i> Full Backup (Excel)</button>
+        <button class="btn btn-secondary" id="exportTxCsvBtn"><i class="fa-solid fa-file-csv"></i> Transactions (CSV)</button>
       </div>
     </div>
-    <div class="card" style="border-color:rgba(255,111,111,0.3);">
+    <div class="card">
+      <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;">Restore</h3>
+      <p class="form-hint" style="margin-bottom:14px;">Restore from a backup, or import transactions from CSV/Excel.</p>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button class="btn btn-secondary" id="restoreEncryptedBtn"><i class="fa-solid fa-lock-open"></i> Restore Encrypted Backup</button>
+        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Restore Plain JSON Backup<input type="file" id="importJsonInput" accept=".json" hidden></label>
+        <label class="btn btn-secondary" style="cursor:pointer;"><i class="fa-solid fa-upload"></i> Import Transactions (Excel)<input type="file" id="importXlsxInput" accept=".xlsx,.xls" hidden></label>
+        <input type="file" id="restoreEncryptedInput" accept=".json" hidden>
+      </div>
+    </div>
+    <div class="card" style="border-color:rgba(255,111,111,0.3);grid-column:1/-1;">
       <h3 style="font-family:var(--font-display);font-size:14px;margin:0 0 6px;color:var(--coral);">Danger Zone</h3>
       <p class="form-hint" style="margin-bottom:14px;">Resetting will erase all current data on this device.</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1716,6 +2173,52 @@ function settingsDataPanel() {
       </div>
     </div>
   </div>`;
+}
+
+/** Saves file content via the File System Access API (letting the person
+ *  pick exactly where — including a cloud-synced folder) when the browser
+ *  supports it, falling back to a normal download otherwise. Returns false
+ *  if the person cancelled the save picker (not an error). */
+async function saveFileWithPicker(filename, content, mime, description) {
+  if (window.showSaveFilePicker) {
+    try {
+      const ext = filename.slice(filename.lastIndexOf('.'));
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description, accept: { [mime]: [ext] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+      throw e;
+    }
+  }
+  download(filename, content, mime);
+  return true;
+}
+
+function openBackupPasswordModal(mode, onSubmit) {
+  const isExport = mode === 'export';
+  openModal(isExport ? 'Encrypt Backup' : 'Restore Encrypted Backup', `
+    <p class="form-hint" style="margin-bottom:14px;">${isExport ? 'This password protects your backup file. You\u2019ll need it to restore — write it down somewhere safe, since it can\u2019t be recovered if lost.' : 'Enter the password used when this backup was created.'}</p>
+    <div class="form-group"><label class="form-label">Password</label><input class="form-input" type="password" id="backupPasswordInput" autocomplete="new-password"></div>
+    ${isExport ? `<div class="form-group"><label class="form-label">Confirm Password</label><input class="form-input" type="password" id="backupPasswordConfirm"></div>` : ''}
+    <p class="error-text" id="backupPasswordError" style="color:var(--coral);font-size:12px;min-height:16px;"></p>
+  `, `
+    <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+    <button class="btn btn-primary" id="backupPasswordSubmitBtn"><i class="fa-solid fa-check"></i> ${isExport ? 'Encrypt & Save' : 'Decrypt & Restore'}</button>
+  `);
+  document.getElementById('backupPasswordSubmitBtn').addEventListener('click', async () => {
+    const pw = document.getElementById('backupPasswordInput').value;
+    const errEl = document.getElementById('backupPasswordError');
+    errEl.textContent = '';
+    if (!pw || pw.length < 6) { errEl.textContent = 'Password must be at least 6 characters.'; return; }
+    if (isExport && pw !== document.getElementById('backupPasswordConfirm').value) { errEl.textContent = 'Passwords do not match.'; return; }
+    try { await onSubmit(pw); } catch (e) { errEl.textContent = e.message || 'Something went wrong.'; }
+  });
 }
 
 /* ============================================================
@@ -1832,6 +2335,18 @@ function handleAction(action, id, el) {
     case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); rerender(); }); break;
     case 'save-tx': saveTxFromForm(id || null); break;
     case 'clear-tx-filters': navigate('transactions', { filters: {} }); break;
+    case 'toggle-flagged-filter': {
+      const filters = { ...(currentSubState.filters || {}) };
+      if (filters.flagged) delete filters.flagged; else filters.flagged = true;
+      navigate('transactions', { filters });
+      break;
+    }
+    case 'filter-by-tag': {
+      const filters = { ...(currentSubState.filters || {}) };
+      if (el.dataset.tag) filters.tag = el.dataset.tag; else delete filters.tag;
+      navigate('transactions', { filters });
+      break;
+    }
     case 'save-transfer': saveTransferFromForm(); break;
 
     // Budgets
@@ -1866,6 +2381,22 @@ function handleAction(action, id, el) {
 
     // Bills
     case 'add-bill': openBillForm(); break;
+    case 'convert-recurring-to-bill': {
+      const d = Analytics.detectRecurringCharges().find(x => x.key === el.dataset.key);
+      if (!d) { toast('That suggestion is no longer available.', 'error'); break; }
+      openBillForm({
+        name: d.name, amount: d.amount, category: d.category || 'Bills',
+        dueDate: d.estimatedNextDate, recurrence: billRecurrenceForCadence(d.cadenceKey),
+        walletId: d.walletId, linkedDebtId: null, autopay: false,
+      });
+      break;
+    }
+    case 'dismiss-recurring':
+      state.dismissedRecurringKeys = [...(state.dismissedRecurringKeys || []), el.dataset.key];
+      persist();
+      toast('Dismissed.', 'success');
+      rerender();
+      break;
     case 'edit-bill': openBillForm(Bills.getBill(id)); break;
     case 'save-bill': saveBillFromForm(id || null); break;
     case 'delete-bill': confirmAction('Delete Bill?', 'This will remove the bill permanently.', () => { Bills.deleteBill(id); toast('Bill deleted.', 'success'); rerender(); }); break;
@@ -1898,9 +2429,14 @@ function handleAction(action, id, el) {
     // Settings misc
     case 'delete-category': confirmAction('Remove Category?', `Remove "${el.dataset.name}" from your category list?`, () => { Txns.deleteCategory(el.dataset.name); toast('Category removed.', 'success'); rerender(); }); break;
     case 'delete-rule': Txns.deleteRule(id); toast('Rule removed.', 'success'); rerender(); break;
+    case 'edit-automation-rule': openAutomationRuleForm(Automation.getRule(id)); break;
+    case 'delete-automation-rule':
+      confirmAction('Delete Rule?', 'This automation rule will no longer run on new transactions.', () => { Automation.deleteRule(id); toast('Rule deleted.', 'success'); rerenderAutomationPanel(); });
+      break;
 
     // Debts
     case 'add-debt': openDebtForm(); break;
+    case 'open-payoff-planner': openDebtPayoffPlanner(); break;
     case 'save-debt': saveDebtFromForm(id || null); break;
     case 'pay-debt-menu': openPayDebtForm(id); break;
     case 'adjust-debt-balance': openAdjustDebtBalanceForm(id); break;
@@ -1923,7 +2459,7 @@ function handleAction(action, id, el) {
 }
 
 function exportReportExcel(report) {
-  const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.allocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
+  const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.effectiveAllocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Report');
@@ -1994,6 +2530,8 @@ function wireTransactionFilters() {
     if (type) filters.type = type;
     if (category) filters.category = category;
     if (walletId) filters.walletId = walletId;
+    if (currentSubState.filters?.flagged) filters.flagged = true;
+    if (currentSubState.filters?.tag) filters.tag = currentSubState.filters.tag;
     navigate('transactions', { filters });
   };
   document.getElementById('txSearchInput').addEventListener('input', Utils.debounce(apply, 300));
@@ -2010,6 +2548,7 @@ function wireSettingsTabs() {
       const panel = document.getElementById('settingsPanel');
       const key = tab.dataset.tab;
       if (key === 'general') panel.innerHTML = settingsGeneralPanel(state.settings);
+      else if (key === 'security') panel.innerHTML = settingsSecurityPanel();
       else if (key === 'categories') panel.innerHTML = settingsCategoriesPanel();
       else if (key === 'walletTypes') panel.innerHTML = settingsWalletTypesPanel();
       else if (key === 'automation') panel.innerHTML = settingsAutomationPanel();
@@ -2022,6 +2561,8 @@ function wireSettingsTabs() {
 
 function wireSettingsPanel(key) {
   if (key === 'general') {
+    const installBtn = document.getElementById('doInstallAppBtn');
+    if (installBtn) installBtn.addEventListener('click', () => promptInstallApp());
     document.getElementById('saveGeneralSettingsBtn').addEventListener('click', () => {
       const patch = {
         ownerName: document.getElementById('setOwnerName').value,
@@ -2034,6 +2575,35 @@ function wireSettingsPanel(key) {
       toast('Settings saved.', 'success');
       updateAvatarDisplay();
       updateTopbarNetWorth();
+    });
+  } else if (key === 'security') {
+    const rerenderSecurity = () => { document.getElementById('settingsPanel').innerHTML = settingsSecurityPanel(); wireSettingsPanel('security'); };
+    document.getElementById('setLockEnabled').addEventListener('change', (e) => {
+      if (e.target.checked) {
+        showLockGate(() => { toast('PIN set. App lock is on.', 'success'); rerenderSecurity(); }, 'setup', rerenderSecurity);
+      } else {
+        showLockGate(rerenderSecurity, 'disable', rerenderSecurity);
+      }
+    });
+    const autoLockSel = document.getElementById('setAutoLockMinutes');
+    if (autoLockSel) autoLockSel.addEventListener('change', () => {
+      Lock.setAutoLockMinutes(Number(autoLockSel.value));
+      toast('Auto-lock timing updated.', 'success');
+    });
+    const changeBtn = document.getElementById('changePinBtn');
+    if (changeBtn) changeBtn.addEventListener('click', () => showLockGate(() => {}, 'change-current', () => {}));
+    const turnOffBtn = document.getElementById('turnOffLockBtn');
+    if (turnOffBtn) turnOffBtn.addEventListener('click', () => showLockGate(rerenderSecurity, 'disable', () => {}));
+    const bioToggle = document.getElementById('setBiometricEnabled');
+    if (bioToggle) bioToggle.addEventListener('change', async (e) => {
+      if (e.target.checked) {
+        try { await Lock.registerBiometric(); toast('Biometric unlock enabled.', 'success'); }
+        catch (err) { toast(err.message || 'Could not set up biometric unlock.', 'error'); }
+      } else {
+        Lock.disableBiometric();
+        toast('Biometric unlock turned off.', 'success');
+      }
+      rerenderSecurity();
     });
   } else if (key === 'categories') {
     document.getElementById('addCategoryBtn').addEventListener('click', () => openAddCategoryModal());
@@ -2053,10 +2623,55 @@ function wireSettingsPanel(key) {
       toast('Rule added.', 'success');
       rerender();
     });
+    document.getElementById('addAutomationRuleBtn').addEventListener('click', () => openAutomationRuleForm());
+    document.querySelectorAll('.toggle-automation-rule').forEach(cb => {
+      cb.addEventListener('change', () => { Automation.toggleRule(cb.dataset.id); rerenderAutomationPanel(); });
+    });
+    const runBtn = document.getElementById('runRulesOnExistingBtn');
+    if (runBtn) runBtn.addEventListener('click', () => {
+      confirmAction(
+        'Run Rules on Existing Transactions?',
+        'This checks every transaction against your enabled rules and applies any that match — category, wallet, tags, or review flag. Changing a transaction\u2019s wallet will move its amount between wallet balances. This can\u2019t be undone in bulk.',
+        () => runAutomationRulesOnExisting(),
+        false
+      );
+    });
   } else if (key === 'data') {
-    document.getElementById('exportBackupJsonBtn').addEventListener('click', () => { Settings.exportBackupJSON(); toast('Backup exported.', 'success'); });
-    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
+    document.getElementById('backupNowEncryptedBtn').addEventListener('click', () => {
+      openBackupPasswordModal('export', async (pw) => {
+        const content = await Settings.exportEncryptedBackup(pw);
+        closeModal();
+        const saved = await saveFileWithPicker(`finance-backup-${todayISO()}.encrypted.json`, content, 'application/json', 'Encrypted backup');
+        if (saved) { toast('Encrypted backup saved.', 'success'); rerenderDataPanel(); }
+      });
+    });
+    document.getElementById('backupNowPlainBtn').addEventListener('click', async () => {
+      try {
+        const content = Storage.exportJSON();
+        const saved = await saveFileWithPicker(`finance-backup-${todayISO()}.json`, content, 'application/json', 'Backup file');
+        if (saved) { Settings.recordBackupTimestamp(); toast('Backup saved.', 'success'); rerenderDataPanel(); }
+      } catch (e) { toast('Could not save the backup file.', 'error'); }
+    });
+    document.getElementById('backupReminderSelect').addEventListener('change', (e) => {
+      Settings.setBackupReminderDays(Number(e.target.value));
+      toast('Backup reminder updated.', 'success');
+      rerenderDataPanel();
+    });
+    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
     document.getElementById('exportTxCsvBtn').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
+    document.getElementById('restoreEncryptedBtn').addEventListener('click', () => document.getElementById('restoreEncryptedInput').click());
+    document.getElementById('restoreEncryptedInput').addEventListener('change', (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      openBackupPasswordModal('import', async (pw) => {
+        const text = await file.text();
+        await Settings.importEncryptedBackup(text, pw);
+        closeModal();
+        state = getState();
+        toast('Backup restored successfully.', 'success');
+        navigate('dashboard');
+      });
+      e.target.value = '';
+    });
     document.getElementById('importJsonInput').addEventListener('change', async (e) => {
       const file = e.target.files[0]; if (!file) return;
       try { const text = await file.text(); Settings.importBackupJSON(text); state = getState(); toast('Backup restored successfully.', 'success'); navigate('dashboard'); }
@@ -2075,6 +2690,11 @@ function wireSettingsPanel(key) {
     document.getElementById('resetWithSampleBtn').addEventListener('click', () => confirmAction('Reset with Sample Data?', 'This replaces all current data with fresh sample data.', () => { Settings.resetApp(true); state = getState(); toast('Application reset with sample data.', 'success'); navigate('dashboard'); }));
     document.getElementById('resetEmptyBtn').addEventListener('click', () => confirmAction('Reset to Empty?', 'This permanently erases all your data.', () => { Settings.resetApp(false); state = getState(); toast('Application reset.', 'success'); navigate('dashboard'); }));
   }
+}
+
+function rerenderDataPanel() {
+  document.getElementById('settingsPanel').innerHTML = settingsDataPanel();
+  wireSettingsPanel('data');
 }
 
 function mapImportedRow(row) {
@@ -2242,10 +2862,14 @@ function wireWalletDragSort() {
 function renderDebts() {
   const debts = Debts.getDebts();
   const total = Debts.totalDebtBalance();
+  const activeCount = debts.filter(d => d.balance > 0).length;
   return `
   <div class="page-head">
     <div><h1>Debts</h1><p>${debts.length} debt${debts.length===1?'':'s'} tracked · ${formatMoney(total)} remaining across all of them</p></div>
-    <div class="page-head-actions"><button class="btn btn-primary" data-action="add-debt"><i class="fa-solid fa-plus"></i> New Debt</button></div>
+    <div class="page-head-actions">
+      ${activeCount >= 1 ? `<button class="btn btn-secondary" data-action="open-payoff-planner"><i class="fa-solid fa-route"></i> Payoff Planner</button>` : ''}
+      <button class="btn btn-primary" data-action="add-debt"><i class="fa-solid fa-plus"></i> New Debt</button>
+    </div>
   </div>
   <div class="grid grid-2">
     ${debts.length ? debts.map(debtCardHtml).join('') : `<div style="grid-column:1/-1;">${emptyState('fa-solid fa-hand-holding-dollar','No debts tracked yet','Add a credit card, loan, or anything you are paying down over time.')}</div>`}
@@ -2464,6 +3088,287 @@ function openDebtHistoryModal(id) {
   openModal(`${escapeHtml(d.name)} — Payment & Adjustment History`, body, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`, { size: 'modal-lg' });
 }
 
+/* ---- Debt Payoff Strategy Planner ---- */
+let payoffPlannerState = { strategy: 'avalanche', extra: 0 };
+
+function openDebtPayoffPlanner() {
+  const doOpen = () => {
+    openModal('Debt Payoff Strategy Planner', `<div id="payoffPlannerBody"></div>`, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`, { size: 'modal-lg' });
+    renderPayoffPlannerBody();
+  };
+  if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
+}
+
+function renderPayoffPlannerBody() {
+  const debts = Debts.getDebts().filter(d => d.balance > 0);
+  const wrap = document.getElementById('payoffPlannerBody');
+  if (!wrap) return;
+  const prevExtraInput = document.getElementById('payoffExtraInput');
+  const hadFocus = prevExtraInput && document.activeElement === prevExtraInput;
+  if (!debts.length) {
+    wrap.innerHTML = emptyState('fa-solid fa-route', 'No active debts', 'Once you have a debt with a remaining balance, plan its payoff here.');
+    return;
+  }
+  const sameApr = debts.every(d => d.apr === debts[0].apr);
+  const plan = Debts.payoffPlan(payoffPlannerState.strategy, payoffPlannerState.extra, debts);
+  const debtsByPayoff = [...plan.debtResults].sort((a, b) => (a.payoffMonth ?? Infinity) - (b.payoffMonth ?? Infinity));
+
+  wrap.innerHTML = `
+    <p class="form-hint" style="margin-bottom:14px;">Compare strategies for paying off multiple debts together. Each keeps your total monthly payment (minimums + any extra) constant — as a debt gets paid off, its minimum payment redirects to the next one instead of just disappearing.</p>
+    <div class="form-row" style="margin-bottom:16px;">
+      <div class="form-group">
+        <label class="form-label">Strategy</label>
+        <div class="strategy-toggle">
+          <button type="button" class="strategy-opt ${payoffPlannerState.strategy==='avalanche'?'active':''}" data-strategy="avalanche"><i class="fa-solid fa-percent"></i> Avalanche <span>Highest APR first — minimizes interest</span></button>
+          <button type="button" class="strategy-opt ${payoffPlannerState.strategy==='snowball'?'active':''}" data-strategy="snowball"><i class="fa-solid fa-snowflake"></i> Snowball <span>Smallest balance first — quick wins</span></button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Extra Monthly Payment <span class="text-low">(on top of minimums)</span></label>
+        <input class="form-input" id="payoffExtraInput" type="number" step="10" min="0" value="${payoffPlannerState.extra}">
+      </div>
+    </div>
+    ${!plan.feasible ? `
+      <div class="card" style="border-color:rgba(232,93,93,0.3);"><p class="form-hint" style="color:var(--coral);margin:0;">At this payment level, one or more debts won't ever be paid off — interest is outpacing what you're putting toward it. Try adding more to Extra Monthly Payment.</p></div>
+    ` : `
+      <div class="grid grid-3" style="margin-bottom:18px;">
+        <div class="stat-card accent-mint"><div class="stat-label">Debt-Free In</div><div class="stat-value">${plan.months} mo${plan.months===1?'':'s'}</div>${plan.monthsSaved > 0 ? `<div class="text-positive" style="font-size:11px;margin-top:4px;">${plan.monthsSaved} mo${plan.monthsSaved===1?'':'s'} faster than minimums alone</div>` : ''}</div>
+        <div class="stat-card accent-coral"><div class="stat-label">Total Interest Paid</div><div class="stat-value mono">${formatMoney(plan.totalInterest)}</div>${plan.interestSaved > 0 ? `<div class="text-positive" style="font-size:11px;margin-top:4px;">${formatMoney(plan.interestSaved)} saved vs. minimums alone</div>` : ''}</div>
+        <div class="stat-card accent-gold"><div class="stat-label">Total Paid</div><div class="stat-value mono">${formatMoney(plan.totalPaid)}</div></div>
+      </div>
+      ${sameApr && debts.length > 1 ? `<p class="form-hint" style="margin-bottom:12px;">All your debts have the same APR, so Avalanche and Snowball will pay off debts in the same order here — the difference only shows up when interest rates vary.</p>` : ''}
+      <div class="card" style="padding:14px;">
+        <div class="form-label" style="margin-bottom:10px;">Payoff Order</div>
+        ${debtsByPayoff.map((d, i) => `
+          <div class="payoff-order-row">
+            <div class="por-rank">${i + 1}</div>
+            <div class="por-name">${escapeHtml(d.name)}</div>
+            <div class="por-month">${d.payoffMonth ? `Paid off in <strong>${d.payoffMonth}</strong> mo${d.payoffMonth===1?'':'s'} <span class="text-low">(~${formatDate(addMonths(todayISO(), d.payoffMonth))})</span>` : '—'}</div>
+          </div>
+        `).join('')}
+      </div>
+    `}
+  `;
+  document.querySelectorAll('.strategy-opt').forEach(btn => btn.addEventListener('click', () => {
+    payoffPlannerState.strategy = btn.dataset.strategy;
+    renderPayoffPlannerBody();
+  }));
+  const extraInput = document.getElementById('payoffExtraInput');
+  if (extraInput) {
+    extraInput.addEventListener('input', Utils.debounce(() => {
+      payoffPlannerState.extra = Math.max(0, Number(extraInput.value) || 0);
+      renderPayoffPlannerBody();
+    }, 300));
+    if (hadFocus) { extraInput.focus(); const v = extraInput.value; extraInput.value = ''; extraInput.value = v; }
+  }
+}
+
+/* ============================================================
+   LOCK GATE — local PIN + optional biometric unlock
+   ============================================================ */
+let pinBuffer = '';
+let lockOnSuccess = null; // callback invoked once the correct PIN/biometric is confirmed
+let lockOnCancel = null; // callback invoked if the user backs out of a non-entry flow (setup/change/disable)
+let lockMode = 'unlock'; // 'unlock' | 'setup' | 'setup-confirm' | 'change-current' | 'change-new' | 'change-confirm' | 'disable'
+let pendingNewPin = '';
+
+function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
+  lockOnSuccess = onSuccess;
+  lockOnCancel = onCancel;
+  lockMode = mode;
+  pinBuffer = '';
+
+  // Only clear the pending PIN when STARTING a new PIN flow.
+  // Do NOT clear it when moving from:
+  //   setup       -> setup-confirm
+  //   change-new  -> change-confirm
+  if (mode === 'setup' || mode === 'change-new') {
+    pendingNewPin = '';
+  }
+
+  document.getElementById('lockGate').classList.add('open');
+  document.body.classList.add('no-scroll');
+  renderLockGate();
+}
+
+function hideLockGate() {
+  document.getElementById('lockGate').classList.remove('open');
+  document.body.classList.remove('no-scroll');
+  pinBuffer = '';
+  pendingNewPin = '';
+}
+
+function lockGateCopy() {
+  switch (lockMode) {
+    case 'setup': return { title: 'Create a PIN', sub: 'Choose a 4-digit PIN to lock the app.' };
+    case 'setup-confirm': return { title: 'Confirm PIN', sub: 'Enter the same PIN again.' };
+    case 'change-current': return { title: 'Enter Current PIN', sub: 'Confirm your current PIN to continue.' };
+    case 'change-new': return { title: 'New PIN', sub: 'Choose a new 4-digit PIN.' };
+    case 'change-confirm': return { title: 'Confirm New PIN', sub: 'Enter the new PIN again.' };
+    case 'disable': return { title: 'Turn Off App Lock', sub: 'Enter your PIN to confirm.' };
+    default: return { title: 'Enter PIN', sub: 'Unlock to continue to your finances.' };
+  }
+}
+
+function renderLockGate() {
+  const { title, sub } = lockGateCopy();
+  const canBiometric = lockMode === 'unlock' && Lock.isBiometricEnabled();
+  const dots = Array.from({ length: Lock.PIN_LENGTH }).map((_, i) =>
+    `<div class="pin-dot ${i < pinBuffer.length ? 'filled' : ''}" id="pinDot${i}"></div>`).join('');
+  const keys = [1,2,3,4,5,6,7,8,9];
+  const inner = document.getElementById('lockGateInner');
+  inner.innerHTML = `
+    ${canBiometric ? `<button class="biometric-btn" id="biometricBtn" title="Use biometric unlock"><i class="fa-solid fa-fingerprint"></i></button>` : `<div class="lock-gate-brand"><i class="fa-solid fa-lock"></i></div>`}
+    <h2>${title}</h2>
+    <p class="sub">${sub}</p>
+    <div class="pin-dots">${dots}</div>
+    <p class="error-text" id="lockErrorText"></p>
+    <div class="pin-keypad">
+      ${keys.map(n => `<button class="pin-key" data-digit="${n}">${n}</button>`).join('')}
+      <button class="pin-key pin-key-ghost"></button>
+      <button class="pin-key" data-digit="0">0</button>
+      <button class="pin-key" data-action="pin-backspace"><i class="fa-solid fa-delete-left"></i></button>
+    </div>
+    <div class="lock-gate-footer">
+      ${lockMode === 'unlock' ? `<button class="lock-gate-link" id="forgotPinBtn">Forgot PIN?</button>` : ''}
+      ${lockOnCancel ? `<button class="lock-gate-link" id="cancelLockFlowBtn">Cancel</button>` : ''}
+    </div>
+  `;
+  inner.querySelectorAll('.pin-key[data-digit]').forEach(btn => {
+    btn.addEventListener('click', () => pinKeyPress(btn.dataset.digit));
+  });
+  const backBtn = inner.querySelector('[data-action="pin-backspace"]');
+  if (backBtn) backBtn.addEventListener('click', pinBackspace);
+  const bioBtn = document.getElementById('biometricBtn');
+  if (bioBtn) bioBtn.addEventListener('click', attemptBiometricUnlock);
+  const forgotBtn = document.getElementById('forgotPinBtn');
+  if (forgotBtn) forgotBtn.addEventListener('click', openForgotPinFlow);
+  const cancelBtn = document.getElementById('cancelLockFlowBtn');
+  if (cancelBtn) cancelBtn.addEventListener('click', () => { const onCancel = lockOnCancel; hideLockGate(); onCancel && onCancel(); });
+  if (canBiometric) setTimeout(attemptBiometricUnlock, 300); // offer it automatically, PIN pad still usable as fallback
+}
+
+function pinKeyPress(digit) {
+  if (pinBuffer.length >= Lock.PIN_LENGTH) return;
+  pinBuffer += digit;
+  const dot = document.getElementById(`pinDot${pinBuffer.length - 1}`);
+  if (dot) dot.classList.add('filled');
+  if (pinBuffer.length === Lock.PIN_LENGTH) setTimeout(submitPinBuffer, 120);
+}
+
+function pinBackspace() {
+  if (!pinBuffer.length) return;
+  pinBuffer = pinBuffer.slice(0, -1);
+  const dot = document.getElementById(`pinDot${pinBuffer.length}`);
+  if (dot) dot.classList.remove('filled');
+}
+
+function shakePinDots(message) {
+  document.querySelectorAll('.pin-dot').forEach(d => { d.classList.add('shake'); setTimeout(() => d.classList.remove('shake'), 400); });
+  const err = document.getElementById('lockErrorText');
+  if (err) err.textContent = message;
+  pinBuffer = '';
+  document.querySelectorAll('.pin-dot').forEach(d => d.classList.remove('filled'));
+}
+
+async function submitPinBuffer() {
+  const pin = pinBuffer;
+  try {
+    if (lockMode === 'unlock') {
+      const ok = await Lock.verifyPin(pin);
+      if (!ok) return shakePinDots('Incorrect PIN.');
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      onSuccess && onSuccess();
+    } else if (lockMode === 'setup') {
+      pendingNewPin = pin;
+      showLockGate(lockOnSuccess, 'setup-confirm', lockOnCancel);
+    } else if (lockMode === 'setup-confirm') {
+      if (pin !== pendingNewPin) { pendingNewPin = ''; showLockGate(lockOnSuccess, 'setup', lockOnCancel); shakePinDots("PINs didn't match — try again."); return; }
+      await Lock.setPin(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      onSuccess && onSuccess();
+    } else if (lockMode === 'change-current') {
+      const ok = await Lock.verifyPin(pin);
+      if (!ok) return shakePinDots('Incorrect PIN.');
+      showLockGate(lockOnSuccess, 'change-new', lockOnCancel);
+    } else if (lockMode === 'change-new') {
+      pendingNewPin = pin;
+      showLockGate(lockOnSuccess, 'change-confirm', lockOnCancel);
+    } else if (lockMode === 'change-confirm') {
+      if (pin !== pendingNewPin) { pendingNewPin = ''; showLockGate(lockOnSuccess, 'change-new', lockOnCancel); shakePinDots("PINs didn't match — try again."); return; }
+      await Lock.setPin(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      toast('PIN updated.', 'success');
+      onSuccess && onSuccess();
+    } else if (lockMode === 'disable') {
+      await Lock.disableLock(pin);
+      const onSuccess = lockOnSuccess;
+      hideLockGate();
+      toast('App lock turned off.', 'success');
+      onSuccess && onSuccess();
+    }
+  } catch (e) {
+    shakePinDots(e.message || 'Something went wrong.');
+  }
+}
+
+async function attemptBiometricUnlock() {
+  try {
+    const ok = await Lock.verifyBiometric();
+    if (ok) { const onSuccess = lockOnSuccess; hideLockGate(); onSuccess && onSuccess(); }
+  } catch (e) { /* user cancelled or it failed — PIN pad remains available */ }
+}
+
+function openForgotPinFlow() {
+  confirmAction(
+    'Forgot PIN?',
+    "There's no account or server behind this app, so there's no way to recover a PIN — the only option is to remove the lock. This does NOT erase your profiles or finance data, only the lock itself. You'll be able to set a new PIN afterward.",
+    () => { Lock.forceResetLock(); hideLockGate(); toast('App lock removed. You can set a new PIN in Settings.', 'success'); afterUnlock(); }
+  );
+}
+
+/** Manually locks the app right now (from the sidebar profile menu). */
+function lockNow() {
+  if (!Lock.isLockEnabled()) { toast('Set a PIN in Settings \u2192 Security first.', 'error'); return; }
+  closeMobileSidebar();
+  showLockGate(() => { lastActivityAt = Date.now(); });
+}
+
+/* ---- Auto-lock on idle / on returning to the tab ---- */
+let lastActivityAt = Date.now();
+let hiddenAt = null;
+
+function wireIdleLock() {
+  const resetIdle = Utils.debounce(() => { lastActivityAt = Date.now(); }, 400);
+  ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll', 'wheel'].forEach(evt => {
+    document.addEventListener(evt, resetIdle, { passive: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (!hiddenAt) return;
+    const mins = Lock.getAutoLockMinutes();
+    const elapsed = Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (Lock.isLockEnabled() && mins > 0 && elapsed >= mins * 60000) triggerAutoLock();
+    else lastActivityAt = Date.now();
+  });
+  setInterval(() => {
+    if (!Lock.isLockEnabled()) return;
+    const mins = Lock.getAutoLockMinutes();
+    if (mins <= 0) return;
+    if (Date.now() - lastActivityAt >= mins * 60000) triggerAutoLock();
+  }, 15000);
+}
+
+function triggerAutoLock() {
+  if (document.getElementById('lockGate').classList.contains('open')) return;
+  if (document.getElementById('profileGate').classList.contains('open')) return;
+  showLockGate(() => { lastActivityAt = Date.now(); });
+}
+
 /* ============================================================
    PROFILE GATE — password-less local profile picker/creator
    ============================================================ */
@@ -2481,6 +3386,7 @@ function hideProfileGate() {
   document.getElementById('app-shell').style.display = '';
   document.getElementById('fabQuickAdd').style.display = '';
 }
+
 
 function renderProfilePickGate() {
   const profiles = Storage.getProfiles();

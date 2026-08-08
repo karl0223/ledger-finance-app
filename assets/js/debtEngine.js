@@ -179,22 +179,220 @@ export function totalDebtBalance() {
 }
 
 /**
+ * Project payoff of a single debt using fixed monthly payments.
+ * Returns the number of months, total interest paid,
+ * and whether the payment is sufficient to ever pay off the debt.
+ */
+export function projectPayoff(balance, apr, monthlyPayment) {
+    // Normalize inputs
+    balance = round2(Number(balance) || 0);
+    apr = Number(apr) || 0;
+    monthlyPayment = round2(Number(monthlyPayment) || 0);
+
+    // Invalid / empty balance
+    if (balance <= 0) {
+        return {
+            feasible: true,
+            months: 0,
+            totalInterest: 0,
+            totalPaid: 0
+        };
+    }
+
+    // No payment means the balance can never be paid off
+    if (monthlyPayment <= 0) {
+        return {
+            feasible: false,
+            months: Infinity,
+            totalInterest: Infinity,
+            totalPaid: Infinity
+        };
+    }
+
+    // Treat negative APR as 0%
+    apr = Math.max(0, apr);
+
+    // No interest
+    if (apr === 0) {
+        const months = Math.ceil(balance / monthlyPayment);
+        const finalPayment = round2(
+            balance - (months - 1) * monthlyPayment
+        );
+
+        return {
+            feasible: true,
+            months,
+            totalInterest: 0,
+            totalPaid: round2(
+                (months - 1) * monthlyPayment + finalPayment
+            )
+        };
+    }
+
+    const monthlyRate = (apr / 100) / 12;
+
+    // Payment must be greater than the monthly interest
+    // or the balance will never decrease.
+    const firstMonthInterest = round2(balance * monthlyRate);
+
+    if (monthlyPayment <= firstMonthInterest) {
+        return {
+            feasible: false,
+            months: Infinity,
+            totalInterest: Infinity,
+            totalPaid: Infinity
+        };
+    }
+
+    let remaining = balance;
+    let months = 0;
+    let totalInterest = 0;
+    let totalPaid = 0;
+
+    // 50 years is a reasonable safety limit for a payoff projection.
+    const MAX_MONTHS = 600;
+
+    while (remaining > 0 && months < MAX_MONTHS) {
+        // Interest is calculated and rounded to cents each month.
+        const interest = round2(remaining * monthlyRate);
+
+        remaining = round2(remaining + interest);
+
+        // Never pay more than the amount actually owed.
+        const payment = round2(Math.min(monthlyPayment, remaining));
+
+        remaining = round2(remaining - payment);
+
+        totalInterest = round2(totalInterest + interest);
+        totalPaid = round2(totalPaid + payment);
+
+        months++;
+    }
+
+    // Safety check: debt was not paid off within the limit.
+    if (remaining > 0) {
+        return {
+            feasible: false,
+            months: Infinity,
+            totalInterest: Infinity,
+            totalPaid: Infinity
+        };
+    }
+
+    return {
+        feasible: true,
+        months,
+        totalInterest: round2(totalInterest),
+        totalPaid: round2(totalPaid)
+    };
+}
+
+/**
  * Amortization projection: given a fixed monthly payment, estimate months to
  * payoff and total interest paid, using the debt's current balance and APR.
  * This is a pure calculator for display only — it never mutates stored state.
  * If apr is 0, this is just balance / monthlyPayment with zero interest.
  */
-export function projectPayoff(balance, apr, monthlyPayment) {
-  if (balance <= 0) return { months: 0, totalInterest: 0, feasible: true };
-  if (monthlyPayment <= 0) return { months: Infinity, totalInterest: Infinity, feasible: false };
-  const r = (apr / 100) / 12;
-  if (r === 0) {
-    const months = Math.ceil(balance / monthlyPayment);
-    return { months, totalInterest: 0, feasible: true };
+/**
+ * "If you just pay minimums and never redirect anything" baseline — each
+ * debt is projected independently and in parallel (nothing cascades between
+ * them), which is what most people actually do without a deliberate
+ * strategy. Used as the comparison point for payoffPlan()'s savings figures.
+ */
+export function independentMinimumsBaseline(debtList = null) {
+  const debts = (debtList || getDebts()).filter(d => d.balance > 0);
+  if (!debts.length) return { months: 0, totalInterest: 0, feasible: true };
+  let months = 0;
+  let totalInterest = 0;
+  let feasible = true;
+  debts.forEach(d => {
+    const proj = projectPayoff(d.balance, d.apr, d.minimumPayment);
+    if (!proj.feasible) { feasible = false; return; }
+    months = Math.max(months, proj.months);
+    totalInterest = round2(totalInterest + proj.totalInterest);
+  });
+  return { months, totalInterest, feasible };
+}
+
+/**
+ * Simulates paying off multiple debts together, month by month, under the
+ * Avalanche (highest APR first) or Snowball (smallest balance first)
+ * strategy. The total monthly budget — sum of every debt's minimum payment
+ * plus any extra you commit — stays constant throughout; as each debt gets
+ * paid off, its former minimum payment cascades into the extra pool applied
+ * to the next-priority debt, which is what makes either strategy
+ * accelerate over time rather than just paying minimums forever.
+ *
+ * This is read-only: it operates on a snapshot of balances and never
+ * touches stored debt records.
+ */
+export function payoffPlan(strategy = 'avalanche', extraMonthly = 0, debtList = null) {
+  const source = (debtList || getDebts()).filter(d => d.balance > 0 && d.minimumPayment > 0);
+  if (!source.length) {
+    return { feasible: true, months: 0, totalInterest: 0, totalPaid: 0, timeline: [], debtResults: [], baseline: { months: 0, totalInterest: 0, feasible: true }, interestSaved: 0, monthsSaved: 0 };
   }
-  const minNeededToEverPayItOff = balance * r;
-  if (monthlyPayment <= minNeededToEverPayItOff) return { months: Infinity, totalInterest: Infinity, feasible: false };
-  const months = Math.ceil(-Math.log(1 - (r * balance) / monthlyPayment) / Math.log(1 + r));
-  const totalInterest = round2((months * monthlyPayment) - balance);
-  return { months, totalInterest, feasible: true };
+  extraMonthly = Math.max(0, Number(extraMonthly) || 0);
+  const order = [...source].sort((a, b) => strategy === 'snowball' ? a.balance - b.balance : b.apr - a.apr);
+  const sim = source.map(d => ({ id: d.id, name: d.name, apr: d.apr, minimumPayment: d.minimumPayment, remaining: d.balance, payoffMonth: null }));
+  const totalBudget = round2(source.reduce((sum, d) => sum + d.minimumPayment, 0) + extraMonthly);
+
+  const MAX_MONTHS = 600; // 50-year safety cap, in case the budget can't outpace interest
+  let month = 0;
+  let totalInterest = 0;
+  let totalPaid = 0;
+  const timeline = [];
+
+  while (sim.some(d => d.remaining > 0.005) && month < MAX_MONTHS) {
+    month++;
+    // 1. Accrue this month's interest on every still-active debt.
+    sim.forEach(d => {
+      if (d.remaining <= 0) return;
+      const interest = round2(d.remaining * ((d.apr / 100) / 12));
+      d.remaining = round2(d.remaining + interest);
+      totalInterest = round2(totalInterest + interest);
+    });
+    // 2. Pay each active debt's minimum.
+    let budgetLeft = totalBudget;
+    sim.forEach(d => {
+      if (d.remaining <= 0) return;
+      const pay = Math.min(d.minimumPayment, d.remaining, budgetLeft);
+      d.remaining = round2(d.remaining - pay);
+      budgetLeft = round2(budgetLeft - pay);
+      totalPaid = round2(totalPaid + pay);
+    });
+    // 3. Cascade whatever's left (extra + freed-up minimums from paid-off
+    //    debts) onto the highest-priority active debt, spilling over to the
+    //    next one if it's enough to finish more than one in the same month.
+    for (const target of order) {
+      if (budgetLeft <= 0.005) break;
+      const d = sim.find(x => x.id === target.id);
+      if (!d || d.remaining <= 0) continue;
+      const pay = Math.min(d.remaining, budgetLeft);
+      d.remaining = round2(d.remaining - pay);
+      budgetLeft = round2(budgetLeft - pay);
+      totalPaid = round2(totalPaid + pay);
+    }
+    // 4. Record any debts that just hit zero this month.
+    sim.forEach(d => {
+      if (d.remaining <= 0.005 && d.payoffMonth === null) {
+        d.remaining = 0;
+        d.payoffMonth = month;
+        timeline.push({ month, debtId: d.id, name: d.name });
+      }
+    });
+  }
+
+  const feasible = sim.every(d => d.remaining <= 0.005);
+  const baseline = independentMinimumsBaseline(source);
+  return {
+    feasible,
+    months: feasible ? month : Infinity,
+    totalInterest: feasible ? totalInterest : Infinity,
+    totalPaid: feasible ? totalPaid : Infinity,
+    timeline,
+    debtResults: sim.map(d => ({ id: d.id, name: d.name, payoffMonth: d.payoffMonth })),
+    baseline,
+    interestSaved: feasible && baseline.feasible ? round2(baseline.totalInterest - totalInterest) : null,
+    monthsSaved: feasible && baseline.feasible ? baseline.months - month : null,
+  };
 }

@@ -9,6 +9,7 @@ function themeColors() {
   const cs = getComputedStyle(document.documentElement);
   return {
     text: cs.getPropertyValue('--text-mid').trim() || '#9aa7b6',
+    textLow: cs.getPropertyValue('--text-low').trim() || '#8b96a3',
     grid: cs.getPropertyValue('--border-subtle').trim() || 'rgba(255,255,255,0.06)',
     mint: cs.getPropertyValue('--mint').trim() || '#5fe3a8',
     blue: cs.getPropertyValue('--blue').trim() || '#6f93ff',
@@ -141,6 +142,22 @@ export function renderArea(canvasId, labels, dataset, color) {
     label: dataset.label || 'Value', data: dataset.data,
     borderColor: c, backgroundColor: hexToRgba(c, 0.14), area: true,
   }]);
+}
+
+/**
+ * Same as renderArea, but appends a second dashed "Projected" dataset that
+ * continues from the last actual point. actualData and projectedData must
+ * be pre-padded to the same combined length as `labels` (null where a
+ * dataset has no value at that position) — see forecastNetWorth() and its
+ * caller in app.js for how that padding is built.
+ */
+export function renderAreaWithForecast(canvasId, labels, actualData, projectedData, color) {
+  const t = themeColors();
+  const c = color || t.mint;
+  return renderLine(canvasId, labels, [
+    { label: 'Net Worth', data: actualData, borderColor: c, backgroundColor: hexToRgba(c, 0.14), area: true },
+    { label: 'Projected', data: projectedData, borderColor: t.textLow || 'rgba(160,170,180,0.7)', backgroundColor: 'transparent', borderDash: [6, 4], area: false, pointRadius: 0 },
+  ]);
 }
 
 function hexToRgba(hex, alpha) {

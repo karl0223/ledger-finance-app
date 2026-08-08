@@ -4,7 +4,7 @@
 import { getState } from './storage.js';
 import { formatMoney, formatDate, download, monthLabel } from './utilities.js';
 import { getWallets } from './walletEngine.js';
-import { expenseByCategory, incomeBySource, incomeVsExpenseByMonth } from './analytics.js';
+import { expenseByCategory, incomeBySource, incomeVsExpenseByMonth, tagBreakdown } from './analytics.js';
 import { allBudgetSummaries } from './budgetEngine.js';
 import { getGoals, goalSummary } from './goalEngine.js';
 
@@ -29,6 +29,10 @@ export function generateWalletReport() {
 
 export function generateExpenseReport(from, to) {
   return { title: 'Expense Report', from, to, categories: expenseByCategory({ from, to }) };
+}
+
+export function generateTagReport(from, to) {
+  return { title: 'Tag Report', from, to, categories: tagBreakdown({ from, to }) };
 }
 
 export function generateIncomeReport(from, to) {
