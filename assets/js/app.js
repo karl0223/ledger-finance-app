@@ -31,6 +31,38 @@ let currentSubState = {}; // per-route ephemeral UI state (filters, selected wal
 
 document.addEventListener('DOMContentLoaded', boot);
 
+/* ============================================================
+   PWA — service worker registration + install prompt
+   ============================================================ */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* offline support just won't be available — the app still works online */ });
+  });
+}
+
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = false;
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = true;
+  toast('Ledger installed — you can now launch it like any other app.', 'success');
+});
+
+async function promptInstallApp() {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  const card = document.getElementById('installAppCard');
+  if (card) card.hidden = true;
+}
+
 /** Entry point: decide whether we need a profile picker/creator, or can go
  *  straight into the app because a valid active profile already exists. */
 function boot() {
@@ -1770,6 +1802,15 @@ function renderSettings() {
 
 function settingsGeneralPanel(s) {
   return `
+  <div class="card" id="installAppCard" ${deferredInstallPrompt ? '' : 'hidden'} style="max-width:640px;margin-bottom:16px;border-color:rgba(95,227,168,0.25);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div>
+        <div class="form-label" style="margin-bottom:2px;"><i class="fa-solid fa-arrow-down-to-bracket" style="margin-right:6px;color:var(--mint);"></i>Install Ledger</div>
+        <div class="form-hint">Add it to your home screen or apps list — opens in its own window, works offline.</div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="doInstallAppBtn"><i class="fa-solid fa-download"></i> Install</button>
+    </div>
+  </div>
   <div class="card" style="max-width:640px;">
     <div class="form-group"><label class="form-label">Owner Name</label><input class="form-input" id="setOwnerName" value="${escapeHtml(s.ownerName)}"></div>
     <div class="form-row">
@@ -2520,6 +2561,8 @@ function wireSettingsTabs() {
 
 function wireSettingsPanel(key) {
   if (key === 'general') {
+    const installBtn = document.getElementById('doInstallAppBtn');
+    if (installBtn) installBtn.addEventListener('click', () => promptInstallApp());
     document.getElementById('saveGeneralSettingsBtn').addEventListener('click', () => {
       const patch = {
         ownerName: document.getElementById('setOwnerName').value,
