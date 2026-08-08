@@ -150,6 +150,72 @@ function storageKeyFor(profileId) {
   return `financeData_${profileId}`;
 }
 
+/* ---------------- Persistence (debounced) ----------------
+   persist() used to synchronously JSON.stringify + localStorage.setItem the
+   ENTIRE cachedState on every one of its ~47 call sites across every
+   engine. With a large transaction history that full-state serialize+write
+   was the most-repeated expensive operation in the app, running on the
+   same tick as every add/edit/delete (Phase 1 audit, issue #2).
+
+   cachedState remains the in-memory source of truth and is still updated
+   synchronously and immediately by every mutator, exactly as before — the
+   UI never waits on this. Only the physical write to localStorage is now
+   coalesced: several persist() calls within PERSIST_DEBOUNCE_MS collapse
+   into a single JSON.stringify + setItem. */
+const PERSIST_DEBOUNCE_MS = 400; // within the 250-500ms range identified in the Phase 1 audit
+let persistTimer = null;
+let persistDirty = false;
+
+function writeToStorage() {
+  if (!cachedState || !cachedProfileId) return;
+  try {
+    localStorage.setItem(storageKeyFor(cachedProfileId), JSON.stringify(cachedState));
+  } catch (e) {
+    // Storage full, unavailable, or blocked (e.g. private browsing). The
+    // in-memory cachedState is untouched either way, so the app keeps
+    // working normally for the rest of the session — it just won't survive
+    // a reload until a write succeeds.
+    console.error('Failed to persist state to localStorage.', e);
+  }
+}
+
+/** Cancels any pending debounced write and persists cachedState right now,
+ *  synchronously. Safe to call even when nothing is pending — it's a no-op
+ *  in that case. Used on tab/app backgrounding and before switching or
+ *  deleting a profile, where a stale pending timer would otherwise fire
+ *  against the wrong (or a deleted) profile. */
+export function flushPersist() {
+  if (persistTimer !== null) { clearTimeout(persistTimer); persistTimer = null; }
+  if (!persistDirty) return;
+  writeToStorage();
+  persistDirty = false;
+}
+
+export function persist() {
+  if (!cachedState || !cachedProfileId) return;
+  persistDirty = true;
+  if (persistTimer !== null) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    writeToStorage();
+    persistDirty = false;
+  }, PERSIST_DEBOUNCE_MS);
+}
+
+// Flush before the page/tab can disappear. iOS Safari (and installed PWAs
+// especially) don't reliably fire beforeunload, so visibilitychange and
+// pagehide are the primary signals here; beforeunload is kept as an extra
+// safety net rather than the only mechanism.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushPersist();
+  });
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushPersist);
+  window.addEventListener('beforeunload', flushPersist);
+}
+
 /* ---------------- Profiles (password-less, per-browser identities) ---------------- */
 const PROFILES_KEY = 'ledgerProfiles';
 const ACTIVE_PROFILE_KEY = 'ledgerActiveProfileId';
@@ -170,6 +236,7 @@ export function getActiveProfileId() {
 }
 
 export function setActiveProfileId(id) {
+  flushPersist();
   localStorage.setItem(ACTIVE_PROFILE_KEY, id);
   cachedState = null;
   cachedProfileId = null;
@@ -207,6 +274,12 @@ export function renameProfile(id, name) {
 
 /** Deletes a profile's identity AND its finance data permanently. */
 export function deleteProfile(id) {
+  if (id === cachedProfileId) {
+    if (persistTimer !== null) { clearTimeout(persistTimer); persistTimer = null; }
+    persistDirty = false;
+    cachedState = null;
+    cachedProfileId = null;
+  }
   saveProfiles(getProfiles().filter(p => p.id !== id));
   localStorage.removeItem(storageKeyFor(id));
   if (getActiveProfileId() === id) localStorage.removeItem(ACTIVE_PROFILE_KEY);
@@ -243,11 +316,6 @@ export function loadState() {
   persist();
   window.__LEDGER_SETTINGS__ = cachedState.settings;
   return cachedState;
-}
-
-export function persist() {
-  if (!cachedState || !cachedProfileId) return;
-  localStorage.setItem(storageKeyFor(cachedProfileId), JSON.stringify(cachedState));
 }
 
 export function getState() {
