@@ -6,6 +6,25 @@ import { round2, monthKey, monthLabel, addMonths, todayISO, categoryMeta } from 
 import { getWallets, netWorth } from './walletEngine.js';
 import { allBudgetSummaries } from './budgetEngine.js';
 
+/** Computes the handful of values that multiple Dashboard sections each
+ *  independently recomputed on every render — current-month transactions,
+ *  the full budget summary list, and the 6mo/3mo net-worth forecast — once,
+ *  so the Dashboard render can pass this through to dashboardTotals(),
+ *  financialHealthScore(), the budget progress card, and the net-worth
+ *  chart instead of triggering 3 separate allBudgetSummaries() calls, 2
+ *  separate current-month transaction scans, and 2 separate
+ *  forecastNetWorth() calls per visit. Nothing here changes any formula —
+ *  it's the exact same function calls, just made once and shared. Only
+ *  used by the Dashboard route (see app.js); every consumer still works
+ *  standalone with no context, computing its own inputs exactly as before. */
+export function buildDashboardContext() {
+  const s = getState();
+  const monthTxns = s.transactions.filter(t => t.date.startsWith(monthKey(todayISO())));
+  const budgetSummaries = allBudgetSummaries();
+  const forecast = forecastNetWorth(6, 3);
+  return { monthTxns, budgetSummaries, forecast };
+}
+
 export function expenseByCategory({ from = null, to = null } = {}) {
   const s = getState();
   let txns = s.transactions.filter(t => t.type === 'expense');
@@ -163,18 +182,18 @@ export function savingsGrowth(months = 6) {
 }
 
 /* ---------------- Financial Health Score ---------------- */
-export function financialHealthScore() {
+export function financialHealthScore(ctx = null) {
   const s = getState();
   const wallets = getWallets({ includeArchived: false });
   const totalBal = wallets.reduce((sum, w) => sum + w.balance, 0);
   const negativeWallets = wallets.filter(w => w.balance < 0).length;
 
-  const monthTxns = s.transactions.filter(t => t.date.startsWith(monthKey(todayISO())));
+  const monthTxns = ctx ? ctx.monthTxns : s.transactions.filter(t => t.date.startsWith(monthKey(todayISO())));
   const income = monthTxns.filter(t => t.type === 'income' || t.type === 'refund').reduce((sum, t) => sum + t.amount, 0);
   const expense = monthTxns.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
   const savingsRate = income > 0 ? Math.max(0, (income - expense) / income) : 0;
 
-  const budgets = allBudgetSummaries();
+  const budgets = ctx ? ctx.budgetSummaries : allBudgetSummaries();
   const overBudgetCount = budgets.filter(b => b.over).length;
   const budgetHealth = budgets.length > 0 ? 1 - (overBudgetCount / budgets.length) : 1;
 
@@ -317,13 +336,13 @@ export function detectRecurringCharges({ minOccurrences = 2 } = {}) {
   return results.sort((a, b) => b.monthlyCost - a.monthlyCost);
 }
 
-export function dashboardTotals() {
+export function dashboardTotals(ctx = null) {
   const s = getState();
   const wallets = getWallets({ includeArchived: false });
-  const monthTxns = s.transactions.filter(t => t.date.startsWith(monthKey(todayISO())));
+  const monthTxns = ctx ? ctx.monthTxns : s.transactions.filter(t => t.date.startsWith(monthKey(todayISO())));
   const income = round2(monthTxns.filter(t => t.type === 'income' || t.type === 'refund').reduce((sum, t) => sum + t.amount, 0));
   const expense = round2(monthTxns.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0));
-  const budgets = allBudgetSummaries();
+  const budgets = ctx ? ctx.budgetSummaries : allBudgetSummaries();
   const totalAllocated = round2(budgets.reduce((sum, b) => sum + b.allocated, 0));
   const totalSpent = round2(budgets.reduce((sum, b) => sum + b.spent, 0));
   const remainingBudget = round2(totalAllocated - totalSpent);

@@ -28,6 +28,7 @@ let state = null;
 const pageContent = document.getElementById('pageContent');
 let currentRoute = 'dashboard';
 let currentSubState = {}; // per-route ephemeral UI state (filters, selected wallet, etc.)
+let dashboardCtx = null; // set only while rendering the dashboard route — see navigate()
 
 document.addEventListener('DOMContentLoaded', boot);
 
@@ -154,6 +155,7 @@ function navigate(route, params = {}) {
   currentSubState = params;
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.route === route));
   Charts.destroyAllCharts();
+  dashboardCtx = route === 'dashboard' ? Analytics.buildDashboardContext() : null;
   pageContent.innerHTML = `<div class="route-view">${ROUTES[route].render(params)}</div>`;
   wireRouteEvents(route);
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
@@ -437,13 +439,13 @@ function walletChipText(w) { return w ? escapeHtml(w.name) : 'Unknown'; }
    DASHBOARD
    ============================================================ */
 function renderDashboard() {
-  const totals = Analytics.dashboardTotals();
-  const health = Analytics.financialHealthScore();
+  const totals = Analytics.dashboardTotals(dashboardCtx);
+  const health = Analytics.financialHealthScore(dashboardCtx);
   const recent = Txns.recentTransactions(6);
-  const budgetSums = Budgets.allBudgetSummaries().slice(0, 4);
+  const budgetSums = dashboardCtx.budgetSummaries.slice(0, 4);
   const upcomingBills = Bills.upcomingBills(4);
   const goals = Goals.getGoals().slice(0, 2).map(g => ({ goal: g, ...Goals.goalSummary(g) }));
-  const forecast = Analytics.forecastNetWorth(6, 3);
+  const forecast = dashboardCtx.forecast;
 
   const ringCirc = 2 * Math.PI * 34;
   const ringOffset = ringCirc - (health.score / 100) * ringCirc;
@@ -616,7 +618,7 @@ function buildNetWorthForecastChartData(historicalPoints, forecast) {
 
 function renderDashboardCharts() {
   const nwt = Analytics.netWorthTimeline(30);
-  const forecast = Analytics.forecastNetWorth(6, 3);
+  const forecast = dashboardCtx.forecast;
   const nw = buildNetWorthForecastChartData(nwt, forecast);
   Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
