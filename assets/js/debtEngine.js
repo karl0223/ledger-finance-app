@@ -184,10 +184,12 @@ export function totalDebtBalance() {
  * and whether the payment is sufficient to ever pay off the debt.
  */
 export function projectPayoff(balance, apr, monthlyPayment) {
+    // Normalize inputs
     balance = round2(Number(balance) || 0);
     apr = Number(apr) || 0;
     monthlyPayment = round2(Number(monthlyPayment) || 0);
 
+    // Invalid / empty balance
     if (balance <= 0) {
         return {
             feasible: true,
@@ -197,6 +199,7 @@ export function projectPayoff(balance, apr, monthlyPayment) {
         };
     }
 
+    // No payment means the balance can never be paid off
     if (monthlyPayment <= 0) {
         return {
             feasible: false,
@@ -206,22 +209,33 @@ export function projectPayoff(balance, apr, monthlyPayment) {
         };
     }
 
+    // Treat negative APR as 0%
+    apr = Math.max(0, apr);
+
     // No interest
-    if (apr <= 0) {
+    if (apr === 0) {
         const months = Math.ceil(balance / monthlyPayment);
+        const finalPayment = round2(
+            balance - (months - 1) * monthlyPayment
+        );
 
         return {
             feasible: true,
             months,
             totalInterest: 0,
-            totalPaid: round2(months * monthlyPayment)
+            totalPaid: round2(
+                (months - 1) * monthlyPayment + finalPayment
+            )
         };
     }
 
     const monthlyRate = (apr / 100) / 12;
 
-    // Payment doesn't even cover monthly interest
-    if (monthlyPayment <= balance * monthlyRate) {
+    // Payment must be greater than the monthly interest
+    // or the balance will never decrease.
+    const firstMonthInterest = round2(balance * monthlyRate);
+
+    if (monthlyPayment <= firstMonthInterest) {
         return {
             feasible: false,
             months: Infinity,
@@ -235,23 +249,28 @@ export function projectPayoff(balance, apr, monthlyPayment) {
     let totalInterest = 0;
     let totalPaid = 0;
 
+    // 50 years is a reasonable safety limit for a payoff projection.
     const MAX_MONTHS = 600;
 
-    while (remaining > 0.005 && months < MAX_MONTHS) {
+    while (remaining > 0 && months < MAX_MONTHS) {
+        // Interest is calculated and rounded to cents each month.
         const interest = round2(remaining * monthlyRate);
 
         remaining = round2(remaining + interest);
-        totalInterest += interest;
 
-        const payment = Math.min(monthlyPayment, remaining);
+        // Never pay more than the amount actually owed.
+        const payment = round2(Math.min(monthlyPayment, remaining));
 
         remaining = round2(remaining - payment);
-        totalPaid += payment;
+
+        totalInterest = round2(totalInterest + interest);
+        totalPaid = round2(totalPaid + payment);
 
         months++;
     }
 
-    if (months >= MAX_MONTHS) {
+    // Safety check: debt was not paid off within the limit.
+    if (remaining > 0) {
         return {
             feasible: false,
             months: Infinity,

@@ -79,6 +79,7 @@ function wireAppShell() {
 function startApp() {
   state = loadState();
   Settings.applyTheme(state.settings.theme);
+  Budgets.reconcileBudgetRollovers();
   navigate('dashboard');
   renderNotifBadge();
   updateAvatarDisplay();
@@ -239,7 +240,7 @@ function computeLiveAlerts() {
     }
   });
   Budgets.allBudgetSummaries().forEach(b => {
-    if (b.over) alerts.push({ icon: 'fa-solid fa-sliders', color: 'coral', title: `${b.budget.name} is over budget`, desc: `Spent ${formatMoney(b.spent)} of ${formatMoney(b.allocated)}` });
+    if (b.over) alerts.push({ icon: 'fa-solid fa-sliders', color: 'coral', title: `${b.budget.name} is over budget`, desc: `Spent ${formatMoney(b.spent)} of ${formatMoney(b.effectiveAllocated)}` });
   });
   Goals.getGoals().forEach(g => {
     if (Goals.goalSummary(g).complete) alerts.push({ icon: 'fa-solid fa-trophy', color: 'gold', title: `Goal reached: ${g.name}`, desc: `${formatMoney(g.current)} of ${formatMoney(g.target)}` });
@@ -532,7 +533,7 @@ function budgetProgressItem(b) {
   const pct = b.progress;
   const cls = b.over ? 'over' : (pct > 85 ? 'warn' : '');
   return `<div class="bp-item">
-    <div class="bp-top"><span class="bp-name">${escapeHtml(b.budget.name)}</span><span class="bp-figs">${formatMoney(b.spent)} / ${formatMoney(b.allocated)}</span></div>
+    <div class="bp-top"><span class="bp-name">${escapeHtml(b.budget.name)}</span><span class="bp-figs">${formatMoney(b.spent)} / ${formatMoney(b.effectiveAllocated)}</span></div>
     <div class="progress thin"><div class="progress-fill ${cls}" style="width:${pct}%"></div></div>
   </div>`;
 }
@@ -749,8 +750,9 @@ function renderTransactions() {
       <option value="">All Wallets</option>
       ${Wallets.getWallets().map(w => `<option value="${w.id}" ${f.walletId===w.id?'selected':''}>${w.name}</option>`).join('')}
     </select>
-    ${(f.query||f.type||f.category||f.walletId||f.flagged) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
     <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
+    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}
   </div>
   <div class="table-wrap">
     <table class="data-table">
@@ -772,7 +774,7 @@ function txTableRow(t) {
   return `
   <tr>
     <td class="text-mid">${formatDate(t.date)}</td>
-    <td><strong>${t.flagged ? '<i class="fa-solid fa-flag" style="color:var(--gold);font-size:11px;margin-right:5px;" title="Flagged for review"></i>' : ''}${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}</td>
+    <td><strong>${t.flagged ? '<i class="fa-solid fa-flag" style="color:var(--gold);font-size:11px;margin-right:5px;" title="Flagged for review"></i>' : ''}${escapeHtml(t.title)}</strong>${t.merchant ? `<div class="text-low" style="font-size:11px;">${escapeHtml(t.merchant)}</div>` : ''}${(t.tags||[]).length ? `<div class="tx-row-tags">${t.tags.map(tag => `<span class="tx-tag-chip" data-action="filter-by-tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</span>`).join('')}</div>` : ''}</td>
     <td>${t.category ? `<span class="badge badge-neutral">${escapeHtml(t.category)}</span>` : '—'}</td>
     <td>${walletChip(wallet)}${toWallet ? ' → ' + walletChip(toWallet) : ''}</td>
     <td><span class="badge ${badgeClassForType(t.type)}"><i class="${meta.icon}"></i> ${cap(t.type)}</span></td>
@@ -865,6 +867,13 @@ function transactionFormHtml(t = null, presetType = 'expense') {
       <label class="form-label">Notes</label>
       <textarea class="form-textarea" name="notes" placeholder="Optional notes...">${t ? escapeHtml(t.notes) : ''}</textarea>
     </div>
+    <div class="form-group">
+      <label class="form-label">Tags</label>
+      <input class="form-input" id="tagInputField" placeholder="Type a tag and press Enter" list="existingTagsList">
+      <datalist id="existingTagsList">${Txns.getAllTags().map(tag => `<option value="${escapeHtml(tag)}">`).join('')}</datalist>
+      <div class="tag-input-list" id="txTagsList"></div>
+      <input type="hidden" name="tags" id="txTagsHidden" value="${t && t.tags ? escapeHtml(t.tags.join(',')) : ''}">
+    </div>
   </form>`;
 }
 
@@ -903,12 +912,40 @@ function wireTxFormInteractivity() {
       if (suggested && type !== 'transfer') document.getElementById('walletSelect').value = suggested;
     });
   });
+  wireTagInput();
+}
+
+function wireTagInput() {
+  const hidden = document.getElementById('txTagsHidden');
+  const list = document.getElementById('txTagsList');
+  const input = document.getElementById('tagInputField');
+  if (!hidden || !list || !input) return;
+  let tags = hidden.value ? hidden.value.split(',').filter(Boolean) : [];
+  const renderChips = () => {
+    list.innerHTML = tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}<i class="fa-solid fa-xmark" data-tag="${escapeHtml(tag)}"></i></span>`).join('');
+    hidden.value = tags.join(',');
+    list.querySelectorAll('i').forEach(el => el.addEventListener('click', () => {
+      tags = tags.filter(t => t !== el.dataset.tag);
+      renderChips();
+    }));
+  };
+  const addFromInput = () => {
+    const val = input.value.trim().replace(/,$/, '');
+    if (val && !tags.includes(val)) { tags.push(val); renderChips(); }
+    input.value = '';
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addFromInput(); }
+  });
+  input.addEventListener('blur', addFromInput);
+  renderChips();
 }
 
 function saveTxFromForm(id) {
   const form = document.getElementById('txForm');
   const fd = new FormData(form);
   const data = Object.fromEntries(fd.entries());
+  data.tags = (data.tags || '').split(',').map(s => s.trim()).filter(Boolean);
   if (!data.amount || Number(data.amount) <= 0) { toast('Please enter a valid amount.', 'error'); return; }
   if (!data.walletId) { toast('Please select a wallet.', 'error'); return; }
   if (data.type === 'transfer' && data.walletId === data.toWalletId) { toast('Source and destination wallets must differ.', 'error'); return; }
@@ -1013,7 +1050,7 @@ function saveTransferFromForm() {
    ============================================================ */
 function renderBudgets() {
   const summaries = Budgets.allBudgetSummaries();
-  const totals = summaries.reduce((acc, b) => { acc.allocated += b.allocated; acc.spent += b.spent; return acc; }, { allocated: 0, spent: 0 });
+  const totals = summaries.reduce((acc, b) => { acc.allocated += b.effectiveAllocated; acc.spent += b.spent; return acc; }, { allocated: 0, spent: 0 });
   const mode = state.settings.budgetMode;
   const monthIncome = Analytics.dashboardTotals().income || Wallets.netWorth();
 
@@ -1056,12 +1093,13 @@ function budgetCardHtml(b) {
         <button class="icon-btn btn-icon-only" data-action="budget-menu" data-id="${b.budget.id}"><i class="fa-solid fa-ellipsis-vertical"></i></button>
       </div>
     </div>
-    <div class="text-mid" style="font-size:11.5px;margin-bottom:10px;">${b.budget.period}${b.over ? ' · <span class="text-negative">Over budget</span>' : ''}</div>
+    <div class="text-mid" style="font-size:11.5px;margin-bottom:10px;">${b.budget.period}${b.over ? ' · <span class="text-negative">Over budget</span>' : ''}${b.budget.rolloverEnabled ? ' · <i class="fa-solid fa-arrow-rotate-right" style="font-size:9px;"></i> Rollover on' : ''}</div>
     <div class="progress" style="margin-bottom:10px;"><div class="progress-fill ${cls}" style="width:${b.progress}%"></div></div>
     <div style="display:flex;justify-content:space-between;font-size:12.5px;">
       <span class="text-mid">Spent <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.spent)}</strong></span>
-      <span class="text-mid">of <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.allocated)}</strong></span>
+      <span class="text-mid">of <strong class="mono" style="color:var(--text-hi);">${formatMoney(b.effectiveAllocated)}</strong></span>
     </div>
+    ${b.carry ? `<div style="margin-top:4px;font-size:11px;" class="${b.carry<0?'text-negative':'text-positive'}"><i class="fa-solid fa-arrow-rotate-right" style="font-size:9px;"></i> ${b.carry<0?'-':'+'}${formatMoney(Math.abs(b.carry))} carried from last month</div>` : ''}
     <div style="margin-top:6px;font-size:12px;" class="${b.remaining<0?'text-negative':'text-positive'}">${b.remaining<0 ? formatMoney(Math.abs(b.remaining)) + ' over' : formatMoney(b.remaining) + ' remaining'}</div>
   </div>`;
 }
@@ -1087,23 +1125,35 @@ function budgetFormHtml(b = null) {
     </div>
     <div class="form-group">
       <label class="form-label">Period</label>
-      <select class="form-select" name="period">
+      <select class="form-select" name="period" id="budgetPeriodSelect">
         ${['Monthly','Weekly','Biweekly','15th Cutoff','30th Cutoff','Custom'].map(p => `<option value="${p}" ${b && b.period===p?'selected':''}>${p}</option>`).join('')}
       </select>
     </div>
+    <div class="form-toggle-row" id="budgetRolloverRow" style="${b && b.period !== 'Monthly' ? 'display:none;' : ''}">
+      <div><span class="form-label" style="margin:0;">Roll Over Unused Budget</span><div class="form-hint">Carry leftover (or overspent) amount into next month. Monthly budgets only.</div></div>
+      <label class="switch"><input type="checkbox" name="rolloverEnabled" ${b && b.rolloverEnabled ? 'checked' : ''}><span class="slider"></span></label>
+    </div>
+    ${b && b.rolloverEnabled && b.period === 'Monthly' && b.rolloverCarry ? `<p class="form-hint" style="margin-top:-6px;">Currently carrying <strong class="${b.rolloverCarry<0?'text-negative':'text-positive'}">${b.rolloverCarry<0?'-':'+'}${formatMoney(Math.abs(b.rolloverCarry))}</strong> into this month.</p>` : ''}
   </form>`;
 }
 
 function openBudgetForm(existing = null) {
-  const doOpen = () => openModal(existing ? 'Edit Budget' : 'New Budget', budgetFormHtml(existing), `
+  const doOpen = () => {
+    openModal(existing ? 'Edit Budget' : 'New Budget', budgetFormHtml(existing), `
     <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
     <button class="btn btn-primary" data-action="save-budget" data-id="${existing ? existing.id : ''}"><i class="fa-solid fa-check"></i> ${existing ? 'Save' : 'Create Budget'}</button>
   `);
+    document.getElementById('budgetPeriodSelect').addEventListener('change', (e) => {
+      document.getElementById('budgetRolloverRow').style.display = e.target.value === 'Monthly' ? '' : 'none';
+    });
+  };
   if (document.getElementById('modalOverlay').classList.contains('open')) { closeModal(); setTimeout(doOpen, 60); } else doOpen();
 }
 function saveBudgetFromForm(id) {
   const form = document.getElementById('budgetForm');
-  const data = Object.fromEntries(new FormData(form).entries());
+  const fd = new FormData(form);
+  const data = Object.fromEntries(fd.entries());
+  data.rolloverEnabled = fd.get('rolloverEnabled') === 'on';
   if (!data.category || !data.allocated) { toast('Please complete all required fields.', 'error'); return; }
   const duplicate = Budgets.getBudgets().find(b => b.id !== id && b.category === data.category && b.period === data.period);
   if (duplicate) { toast(`"${duplicate.name}" already budgets ${data.category} for ${data.period} — edit that one instead of creating a duplicate (duplicates would combine spending).`, 'error'); return; }
@@ -1522,6 +1572,7 @@ function renderReports() {
     ${reportCardHtml('fa-solid fa-wallet', 'blue', 'Wallet Report', 'Balances and status across all your wallets.', 'wallet')}
     ${reportCardHtml('fa-solid fa-arrow-up', 'coral', 'Expense Report', 'Where your money went, broken down by category.', 'expense')}
     ${reportCardHtml('fa-solid fa-arrow-down', 'mint', 'Income Report', 'All income sources for a given date range.', 'income')}
+    ${reportCardHtml('fa-solid fa-tags', 'blue', 'Tag Report', 'Spending broken down by the tags you\u2019ve added to transactions.', 'tags')}
     ${reportCardHtml('fa-solid fa-sliders', 'amber', 'Budget Report', 'Allocated vs spent across all active budgets.', 'budget')}
     ${reportCardHtml('fa-solid fa-piggy-bank', 'violet', 'Savings Report', 'Progress across all your savings goals.', 'savings')}
   </div>`;
@@ -1543,6 +1594,7 @@ function openReportModal(key) {
   else if (key === 'wallet') report = Reports.generateWalletReport();
   else if (key === 'expense') report = Reports.generateExpenseReport(null, null);
   else if (key === 'income') report = Reports.generateIncomeReport(null, null);
+  else if (key === 'tags') report = Reports.generateTagReport(null, null);
   else if (key === 'budget') report = Reports.generateBudgetReport();
   else if (key === 'savings') report = Reports.generateSavingsReport();
 
@@ -1574,8 +1626,9 @@ function reportPreviewHtml(report) {
     </tbody></table></div>`;
   }
   if (report.categories) {
-    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Category</th><th style="text-align:right;">Amount</th></tr></thead><tbody>
-      ${report.categories.map(c => `<tr><td>${c.category}</td><td style="text-align:right;" class="mono">${formatMoney(c.amount)}</td></tr>`).join('') || '<tr><td colspan="2"><div class="table-empty">No data.</div></td></tr>'}
+    const label = report.title === 'Tag Report' ? 'Tag' : 'Category';
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>${label}</th><th style="text-align:right;">Amount</th></tr></thead><tbody>
+      ${report.categories.map(c => `<tr><td>${report.title === 'Tag Report' ? '#' : ''}${c.category}</td><td style="text-align:right;" class="mono">${formatMoney(c.amount)}</td></tr>`).join('') || '<tr><td colspan="2"><div class="table-empty">No data.</div></td></tr>'}
     </tbody></table></div>`;
   }
   if (report.sources) {
@@ -1585,7 +1638,7 @@ function reportPreviewHtml(report) {
   }
   if (report.budgets) {
     return `<div class="table-wrap"><table class="data-table"><thead><tr><th>Budget</th><th style="text-align:right;">Allocated</th><th style="text-align:right;">Spent</th><th style="text-align:right;">Remaining</th></tr></thead><tbody>
-      ${report.budgets.map(b => `<tr><td>${b.budget.name}</td><td style="text-align:right;" class="mono">${formatMoney(b.allocated)}</td><td style="text-align:right;" class="mono">${formatMoney(b.spent)}</td><td style="text-align:right;" class="mono">${formatMoney(b.remaining)}</td></tr>`).join('') || '<tr><td colspan="4"><div class="table-empty">No budgets.</div></td></tr>'}
+      ${report.budgets.map(b => `<tr><td>${b.budget.name}</td><td style="text-align:right;" class="mono">${formatMoney(b.effectiveAllocated)}</td><td style="text-align:right;" class="mono">${formatMoney(b.spent)}</td><td style="text-align:right;" class="mono">${formatMoney(b.remaining)}</td></tr>`).join('') || '<tr><td colspan="4"><div class="table-empty">No budgets.</div></td></tr>'}
     </tbody></table></div>`;
   }
   if (report.goals) {
@@ -2147,6 +2200,12 @@ function handleAction(action, id, el) {
       navigate('transactions', { filters });
       break;
     }
+    case 'filter-by-tag': {
+      const filters = { ...(currentSubState.filters || {}) };
+      if (el.dataset.tag) filters.tag = el.dataset.tag; else delete filters.tag;
+      navigate('transactions', { filters });
+      break;
+    }
     case 'save-transfer': saveTransferFromForm(); break;
 
     // Budgets
@@ -2259,7 +2318,7 @@ function handleAction(action, id, el) {
 }
 
 function exportReportExcel(report) {
-  const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.allocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
+  const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.effectiveAllocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Report');
@@ -2331,6 +2390,7 @@ function wireTransactionFilters() {
     if (category) filters.category = category;
     if (walletId) filters.walletId = walletId;
     if (currentSubState.filters?.flagged) filters.flagged = true;
+    if (currentSubState.filters?.tag) filters.tag = currentSubState.filters.tag;
     navigate('transactions', { filters });
   };
   document.getElementById('txSearchInput').addEventListener('input', Utils.debounce(apply, 300));

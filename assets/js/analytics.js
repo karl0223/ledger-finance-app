@@ -21,6 +21,20 @@ export function expenseByCategory({ from = null, to = null } = {}) {
     .sort((a, b) => b.amount - a.amount);
 }
 
+export function tagBreakdown({ from = null, to = null } = {}) {
+  const s = getState();
+  let txns = s.transactions.filter(t => t.type === 'expense' && (t.tags || []).length);
+  if (from) txns = txns.filter(t => t.date >= from);
+  if (to) txns = txns.filter(t => t.date <= to);
+  const map = {};
+  txns.forEach(t => {
+    t.tags.forEach(tag => { map[tag] = round2((map[tag] || 0) + t.amount); });
+  });
+  return Object.entries(map)
+    .map(([category, amount]) => ({ category, amount }))
+    .sort((a, b) => b.amount - a.amount);
+}
+
 export function incomeBySource({ from = null, to = null } = {}) {
   const s = getState();
   let txns = s.transactions.filter(t => t.type === 'income');

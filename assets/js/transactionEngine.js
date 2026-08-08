@@ -12,6 +12,7 @@ export function getTransactions(filters = {}) {
   if (filters.category) list = list.filter(t => t.category === filters.category);
   if (filters.status) list = list.filter(t => t.status === filters.status);
   if (filters.flagged) list = list.filter(t => t.flagged);
+  if (filters.tag) list = list.filter(t => (t.tags || []).includes(filters.tag));
   if (filters.from) list = list.filter(t => t.date >= filters.from);
   if (filters.to) list = list.filter(t => t.date <= filters.to);
   if (filters.query) {
@@ -29,6 +30,12 @@ export function getTransactions(filters = {}) {
 
 export function getTransaction(id) {
   return getState().transactions.find(t => t.id === id) || null;
+}
+
+export function getAllTags() {
+  const set = new Set();
+  getState().transactions.forEach(t => (t.tags || []).forEach(tag => set.add(tag)));
+  return [...set].sort((a, b) => a.localeCompare(b));
 }
 
 function applyEffect(t, sign = 1) {

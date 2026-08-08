@@ -464,3 +464,12 @@ table.data-table tbody tr:hover { background: var(--bg-2); }
 }
 .por-name { font-weight: 600; font-size: 13px; flex: 1 1 140px; min-width: 0; }
 .por-month { font-size: 12px; color: var(--text-mid); }
+
+/* ---- Transaction row tags ---- */
+.tx-row-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tx-tag-chip {
+  font-size: 10px; color: var(--blue); background: var(--blue-dim);
+  padding: 2px 7px; border-radius: var(--r-pill); cursor: pointer;
+  transition: all var(--dur-fast) var(--ease);
+}
+.tx-tag-chip:hover { filter: brightness(1.2); }
