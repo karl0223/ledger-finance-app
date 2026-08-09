@@ -1858,130 +1858,235 @@ function renderAnalyticsCharts() {
    ============================================================ */
 const HELP_SECTIONS = [
   {
-    icon: 'fa-solid fa-wallet', title: 'Wallets', keywords: 'wallet cash bank account balance archive',
+    icon: 'fa-solid fa-wallet', color: 'mint', title: 'Wallets', subtitle: 'Where your money actually lives',
+    keywords: 'wallet cash bank account balance archive',
+    preview: `<div class="help-preview-wallet">
+      <div class="hpw-icon"><i class="fa-solid fa-wallet"></i></div>
+      <div class="hpw-text"><div class="hpw-name">Cash Wallet</div><div class="hpw-type">E-wallet</div></div>
+      <div class="hpw-amount">₱5,000</div>
+    </div>`,
     html: `
-      <p>A <strong>wallet</strong> is anywhere you keep money — a cash pocket, a bank account, an e-wallet, a credit card. Every transaction moves money into, out of, or between wallets.</p>
+      <p>Think of a wallet as any place you keep or owe money — your cash, a bank account, GCash, a credit card. Every peso you track has to belong to one.</p>
       <ul>
-        <li>Add a wallet from the <strong>Wallets</strong> page — pick a type and starting balance.</li>
-        <li>Drag the grip handle on a wallet card to reorder them; tap the card itself to see its transaction history.</li>
-        <li>Archiving a wallet hides it from pickers without deleting its history — use this instead of deleting once an account is closed.</li>
+        <li><strong>Start here first.</strong> Add each wallet you actually use, with today's real balance.</li>
+        <li>Drag a wallet card to reorder it, or tap it to see everything that's happened in it.</li>
+        <li>Closed an account? <strong>Archive</strong> it instead of deleting — you keep the history, it just gets out of the way.</li>
       </ul>`,
+    route: 'wallets', cta: 'Go to Wallets',
   },
   {
-    icon: 'fa-solid fa-right-left', title: 'Transactions & Categories', keywords: 'transaction income expense transfer refund adjustment category tag flag',
+    icon: 'fa-solid fa-right-left', color: 'blue', title: 'Transactions & Tags', subtitle: 'Every peso in or out, logged',
+    keywords: 'transaction income expense transfer refund adjustment category tag flag',
+    preview: `<div class="help-preview-tx">
+      <div class="hpt-row"><span class="hpt-dot income"><i class="fa-solid fa-arrow-down"></i></span><span class="hpt-label">Salary</span><span class="hpt-amt income">+₱25,000</span></div>
+      <div class="hpt-row"><span class="hpt-dot expense"><i class="fa-solid fa-arrow-up"></i></span><span class="hpt-label">Groceries</span><span class="hpt-amt expense">-₱850</span></div>
+    </div>`,
     html: `
-      <p>Every entry is one of five types: <strong>Income</strong>, <strong>Expense</strong>, <strong>Transfer</strong> (between your own wallets), <strong>Refund</strong>, or <strong>Adjustment</strong> (manual balance correction).</p>
+      <p>A transaction is just "money moved." Five kinds: <strong>Income</strong> (money in), <strong>Expense</strong> (money out), <strong>Transfer</strong> (between your own wallets), <strong>Refund</strong>, and <strong>Adjustment</strong> (fixing a wrong balance).</p>
       <ul>
-        <li>Use the <strong>+</strong> button (top of Transactions, or the floating button on mobile) to log one quickly.</li>
-        <li><strong>Tags</strong> are free-form labels you can add to any transaction — type one and press Enter. Click a tag chip on any row to filter by it.</li>
-        <li><strong>Flag for review</strong> marks a transaction for a later look — flagged items show a small flag icon and can be filtered with the "Needs Review" chip.</li>
-        <li>The filter bar supports free-text search, type, category, wallet, tag, and flagged — combine as many as you like.</li>
+        <li>Tap the <strong>+</strong> button anywhere in the app to log one — it only takes a few seconds.</li>
+        <li>Pick a <strong>category</strong> so your charts and reports make sense later — this is the single most useful habit in the whole app.</li>
+        <li><strong>Tags</strong> are optional extra labels (like "business trip" or "Christmas") — type one and hit Enter. Tap any tag chip later to instantly filter by it.</li>
+        <li>Not sure what a transaction is for yet? Mark it <strong>flagged for review</strong> and sort it out later.</li>
       </ul>`,
+    route: 'transactions', cta: 'Go to Transactions',
   },
   {
-    icon: 'fa-solid fa-robot', title: 'Automation Rules', keywords: 'automation rules category wallet default recurring auto',
+    icon: 'fa-solid fa-robot', color: 'violet', title: 'Automation Rules', subtitle: 'Let the app categorize things for you',
+    keywords: 'automation rules category wallet default recurring auto',
+    preview: `<div class="help-preview-flow">
+      <span class="hpf-chip if">If merchant has "Netflix"</span>
+      <i class="fa-solid fa-arrow-right hpf-arrow"></i>
+      <span class="hpf-chip then">Set category: Subscriptions</span>
+    </div>`,
     html: `
-      <p>Automation Rules automatically set a category, wallet, tag, or review flag on <strong>new</strong> transactions that match conditions you define — found under <strong>Settings → Automation Rules</strong>.</p>
+      <p>Tired of picking the same category for the same transaction every single time? Set a rule once, in <strong>Settings → Automation Rules</strong>, and the app does it for you from then on.</p>
       <ul>
-        <li>Example: <em>if merchant contains "Netflix" → set category to Subscriptions.</em></li>
-        <li>Rules only run on new transactions by default (editing an existing one won't get silently overridden) — use <strong>Run on Existing</strong> to apply rules retroactively.</li>
-        <li>Separately, <strong>Default Wallets by Category</strong> is a simpler shortcut: pick a category, and its usual wallet auto-fills when you're entering a transaction.</li>
+        <li>Example: <em>if the merchant contains "Netflix" → set category to Subscriptions.</em></li>
+        <li>Rules only apply to <strong>new</strong> transactions automatically — use <strong>Run on Existing</strong> if you want a rule to clean up your past entries too.</li>
+        <li>There's also a simpler shortcut, <strong>Default Wallets by Category</strong> — pick a category and its usual wallet fills in by itself.</li>
       </ul>`,
+    route: 'settings', cta: 'Go to Settings',
   },
   {
-    icon: 'fa-solid fa-sliders', title: 'Budgets', keywords: 'budget zero-based rollover allocation envelope',
+    icon: 'fa-solid fa-sliders', color: 'gold', title: 'Budgets', subtitle: 'A spending limit that keeps you honest',
+    keywords: 'budget zero-based rollover allocation envelope',
+    preview: `<div class="help-preview-budget">
+      <div class="hpb-top"><span>Groceries</span><span class="mono">₱3,200 / ₱5,000</span></div>
+      <div class="progress thin"><div class="progress-fill" style="width:64%"></div></div>
+    </div>`,
     html: `
-      <p>Set a spending ceiling per category and period. Switch between <strong>Traditional</strong> (budget whatever categories you like) and <strong>Zero-Based</strong> (every peso of income gets assigned somewhere) in <strong>Settings → General</strong>.</p>
+      <p>Pick a category and set how much you want to spend on it per month. The app tracks it automatically as you log expenses — no manual math.</p>
       <ul>
-        <li><strong>Rollover</strong> (Monthly budgets only) carries unused budget into next month — or carries an overspend forward as a smaller budget, the same way a paper envelope would. Turn it on per-budget in the budget form.</li>
-        <li>The budget card always shows the <em>effective</em> amount (your set allocation plus any rolled-over amount), so what you see is what you actually have left.</li>
+        <li>You don't have to budget every category — just the ones you actually want to watch.</li>
+        <li>Prefer to plan your whole paycheck down to zero? Switch to <strong>Zero-Based</strong> mode in Settings → General.</li>
+        <li><strong>Rollover</strong> carries what you didn't spend into next month (or carries an overspend forward as less room) — turn it on per-budget if you want that.</li>
       </ul>`,
+    route: 'budgets', cta: 'Go to Budgets',
   },
   {
-    icon: 'fa-solid fa-hand-holding-dollar', title: 'Debts', keywords: 'debt payoff avalanche snowball balance adjustment interest apr',
+    icon: 'fa-solid fa-hand-holding-dollar', color: 'coral', title: 'Debts', subtitle: 'Anything you owe and are paying off',
+    keywords: 'debt payoff avalanche snowball balance adjustment interest apr',
+    preview: `<div class="help-preview-debt">
+      <div class="hpd-bar"><div class="hpd-fill" style="width:38%"></div></div>
+      <div class="hpd-labels"><span>₱38,000 left</span><span class="text-low">of ₱100,000</span></div>
+    </div>`,
     html: `
-      <p>Track anything you're paying down — credit cards, loans, anything with a balance and (optionally) interest.</p>
+      <p>Credit cards, loans, anything with a balance you're chipping away at. Enter the amount and how many months you want to pay it off in, and the monthly payment works itself out.</p>
       <ul>
-        <li>Enter the <strong>Original Principal</strong> and <strong>Number of Months to Pay</strong> and the monthly payment auto-calculates — edit it yourself if your real payment differs.</li>
-        <li><strong>Adjust Balance</strong> lets you correct the tracked balance to match a statement, with a required reason — every adjustment is logged in the debt's audit trail alongside its payment history, so nothing changes silently.</li>
-        <li>The <strong>Payoff Planner</strong> (button on the Debts page) simulates paying off everything together under <strong>Avalanche</strong> (highest interest rate first — minimizes total interest) or <strong>Snowball</strong> (smallest balance first — faster early wins) and shows how much extra monthly payment saves in time and interest.</li>
+        <li>Statement doesn't match what the app shows? Use <strong>Adjust Balance</strong> — it asks for a reason and keeps a full history, so nothing changes quietly.</li>
+        <li>Got more than one debt? The <strong>Payoff Planner</strong> shows you two strategies side by side: pay the highest-interest one first (saves the most money) or the smallest balance first (fastest wins to keep you motivated) — and how much extra you'd save by paying a bit more each month.</li>
       </ul>`,
+    route: 'debts', cta: 'Go to Debts',
   },
   {
-    icon: 'fa-solid fa-file-invoice-dollar', title: 'Bills & Subscriptions', keywords: 'bills recurring subscription detection due date autopay',
+    icon: 'fa-solid fa-file-invoice-dollar', color: 'amber', title: 'Bills & Subscriptions', subtitle: 'Never get surprised by a due date',
+    keywords: 'bills recurring subscription detection due date autopay',
+    preview: `<div class="help-preview-bill"><i class="fa-solid fa-calendar-days"></i><div><div class="hpbill-name">Electric Bill</div><div class="hpbill-due text-negative">Due in 3 days</div></div></div>`,
     html: `
-      <p>Bills track upcoming, recurring obligations — rent, utilities, subscriptions — with due dates and reminders.</p>
+      <p>Bills are the recurring stuff — rent, electricity, subscriptions. Set it up once with how often it repeats, and the app reminds you before it's due.</p>
       <ul>
-        <li>Recurrence options: Weekly, Monthly, Yearly, or semi-monthly cutoffs (15th/30th).</li>
-        <li><strong>Detected Recurring Charges</strong> (top of the Bills page) automatically spots expenses that repeat on a regular schedule but were never set up as a Bill — a good way to notice forgotten subscriptions. Convert one with a click, or dismiss it if it's not actually recurring.</li>
+        <li>Repeats weekly, monthly, yearly, or on a specific cutoff day (15th/30th) — whatever matches your actual bill.</li>
+        <li>Check the top of the Bills page for <strong>Detected Recurring Charges</strong> — the app quietly notices expenses that repeat on a schedule but were never set up as a Bill. Great for catching a subscription you forgot about.</li>
       </ul>`,
+    route: 'bills', cta: 'Go to Bills',
   },
   {
-    icon: 'fa-solid fa-bullseye', title: 'Savings Goals', keywords: 'goals savings target contribute',
-    html: `<p>Set a target amount and (optionally) a deadline, then log contributions as you go. Goals track progress independently of any wallet or budget.</p>`,
+    icon: 'fa-solid fa-bullseye', color: 'mint', title: 'Savings Goals', subtitle: 'Save toward something specific',
+    keywords: 'goals savings target contribute',
+    preview: `<div class="help-preview-budget"><div class="hpb-top"><span>New Laptop</span><span class="mono">₱18,000 / ₱40,000</span></div><div class="progress thin"><div class="progress-fill" style="width:45%;background:linear-gradient(90deg, var(--blue), #8bb0ff);"></div></div></div>`,
+    html: `<p>Set a target amount — a trip, an emergency fund, a gadget — and log contributions whenever you put money toward it. It's tracked on its own, separate from your regular budgets.</p>`,
+    route: 'goals', cta: 'Go to Goals',
   },
   {
-    icon: 'fa-solid fa-money-check-dollar', title: 'Paycheck Allocator', keywords: 'paycheck allocator split income',
-    html: `<p>When income arrives, use the Paycheck Allocator to split it across wallets, budgets, and goals in one step, instead of manually moving money around after each deposit.</p>`,
+    icon: 'fa-solid fa-money-check-dollar', color: 'blue', title: 'Paycheck Allocator', subtitle: 'Split a new paycheck in one go',
+    keywords: 'paycheck allocator split income',
+    html: `<p>Every time income lands, instead of manually moving money to five different places, use the Paycheck Allocator to split it across wallets, budgets, and goals in a single step.</p>`,
+    route: 'paycheck', cta: 'Go to Paycheck Allocator',
   },
   {
-    icon: 'fa-solid fa-chart-pie', title: 'Analytics & Reports', keywords: 'analytics reports health score net worth forecast tag report export csv excel',
+    icon: 'fa-solid fa-chart-pie', color: 'violet', title: 'Analytics & Reports', subtitle: 'See the big picture',
+    keywords: 'analytics reports health score net worth forecast tag report export csv excel',
+    preview: `<div class="help-preview-chart"><div class="hpc-bar" style="height:40%"></div><div class="hpc-bar" style="height:70%"></div><div class="hpc-bar" style="height:55%"></div><div class="hpc-bar" style="height:85%"></div><div class="hpc-bar" style="height:60%"></div></div>`,
     html: `
       <ul>
-        <li>The <strong>Financial Health Score</strong> blends your savings rate, budget discipline, bill payment history, and emergency-fund coverage into one number.</li>
-        <li><strong>Net Worth Trend</strong> shows your cash balance history, plus a dashed <strong>forecast</strong> continuing forward at your recent average monthly pace.</li>
-        <li><strong>Reports</strong> covers monthly summaries, wallets, expenses, income, budgets, savings, and a <strong>Tag Report</strong> — each exportable to CSV, Excel, or a printable page.</li>
+        <li>Your <strong>Financial Health Score</strong> blends savings rate, budget discipline, bill punctuality, and emergency-fund coverage into one easy number.</li>
+        <li><strong>Net Worth Trend</strong> shows where your cash has been — and a dashed line projecting where it's headed if your recent habits continue.</li>
+        <li><strong>Reports</strong> gives you clean summaries (and CSV/Excel export) for any month, category, wallet, or tag.</li>
       </ul>`,
+    route: 'analytics', cta: 'Go to Analytics',
   },
   {
-    icon: 'fa-solid fa-lock', title: 'Security (App Lock)', keywords: 'security pin lock biometric password',
+    icon: 'fa-solid fa-lock', color: 'coral', title: 'Security (App Lock)', subtitle: 'Keep this private, even on a shared device',
+    keywords: 'security pin lock biometric password',
+    preview: `<div class="help-preview-pin">${[1,1,1,0].map(f=>`<span class="hpp-dot ${f?'filled':''}"></span>`).join('')}</div>`,
     html: `
-      <p>Turn on a 4-digit PIN lock in <strong>Settings → Security</strong>. The app auto-locks after a period of inactivity you choose (or never, if set to manual only), and you can lock it immediately from the sidebar profile menu.</p>
+      <p>Turn on a 4-digit PIN in <strong>Settings → Security</strong> so the app doesn't just open for anyone who picks up your device.</p>
       <ul>
-        <li><strong>Biometric unlock</strong> (Face/Touch ID, Windows Hello, Android biometrics) is available as a shortcut on top of the PIN, where your device/browser supports it — the PIN always still works as a fallback.</li>
-        <li>There's no account or server behind this app, so there's no password recovery — "Forgot PIN" removes the lock (not your data) so you can set a new one.</li>
+        <li>It auto-locks after a few minutes of inactivity (you choose how long), and you can lock it instantly from the sidebar profile menu.</li>
+        <li>If your device supports it, turn on <strong>biometric unlock</strong> as a faster shortcut — your PIN still always works as backup.</li>
+        <li>No account, no server, no password recovery — "Forgot PIN" removes the lock only, never your data, so you can set a fresh one.</li>
       </ul>`,
+    route: 'settings', cta: 'Go to Settings',
   },
   {
-    icon: 'fa-solid fa-cloud-arrow-up', title: 'Backup & Data', keywords: 'backup restore export import cloud drive dropbox encrypted',
+    icon: 'fa-solid fa-cloud-arrow-up', color: 'mint', title: 'Backup & Data', subtitle: 'Your data lives only on this device',
+    keywords: 'backup restore export import cloud drive dropbox encrypted',
+    preview: `<div class="help-preview-cloud"><i class="fa-solid fa-cloud-arrow-up"></i><span class="text-positive"><i class="fa-solid fa-check-circle"></i> Backed up today</span></div>`,
     html: `
-      <p>Everything lives only on this device's local storage — there's no server. <strong>Settings → Backup & Data</strong> is where you protect against losing it.</p>
+      <p>This is the single most important thing to set up. There's no account and no server — if this device is lost, damaged, or its storage is cleared, unbacked-up data is gone for good.</p>
       <ul>
-        <li><strong>Backup Now (Encrypted)</strong> is the recommended option — password-protects the file, so it's safe to place in Google Drive, Dropbox, or OneDrive. On supported browsers you can pick exactly where to save it, including a folder your cloud provider already syncs.</li>
-        <li>A reminder banner appears if it's been a while since your last backup — configurable or off entirely.</li>
-        <li><strong>Restore</strong> accepts either an encrypted or plain backup file, or an Excel file for importing transactions specifically.</li>
+        <li>Go to <strong>Settings → Backup & Data</strong> and hit <strong>Backup Now (Encrypted)</strong>. On most computers you'll be able to choose exactly where it saves — pick a folder your Google Drive or Dropbox already syncs, and you've got a real cloud backup with no extra setup.</li>
+        <li>You'll get a gentle reminder if it's been a while since your last backup.</li>
       </ul>`,
+    route: 'settings', cta: 'Go to Settings',
   },
   {
-    icon: 'fa-solid fa-users', title: 'Multiple Profiles', keywords: 'profile switch multiple household',
-    html: `<p>Each profile is a fully separate set of data (its own wallets, transactions, everything) — useful for separating personal and business finances, for example. Switch or manage profiles from the sidebar profile menu at the bottom.</p>`,
+    icon: 'fa-solid fa-users', color: 'blue', title: 'Multiple Profiles', subtitle: 'Separate sets of data on one device',
+    keywords: 'profile switch multiple household',
+    html: `<p>Each profile is completely separate — its own wallets, transactions, everything. Handy for keeping personal and business finances apart. Switch or manage profiles from the menu at the bottom of the sidebar.</p>`,
   },
   {
-    icon: 'fa-solid fa-keyboard', title: 'Command Palette & Shortcuts', keywords: 'keyboard shortcuts command palette search',
-    html: `<p>Press <code>Ctrl</code> <code>K</code> (or tap the search bar) to open the command palette — jump to any page or action without touching the sidebar.</p>`,
+    icon: 'fa-solid fa-keyboard', color: 'gold', title: 'Command Palette & Shortcuts', subtitle: 'Get anywhere without touching the sidebar',
+    keywords: 'keyboard shortcuts command palette search',
+    html: `<p>Press <code>Ctrl</code> <code>K</code> (or tap the search bar up top) any time to jump straight to a page or action by typing a few letters.</p>`,
   },
 ];
 
+function helpQuickStartSteps() {
+  const wallets = Wallets.getWallets({ includeArchived: true });
+  const txns = Txns.getTransactions();
+  const budgets = Budgets.getBudgets();
+  const hasDebtOrBill = Debts.getDebts().length > 0 || Bills.getBills().length > 0;
+  const backedUp = !!Settings.backupStatus().lastBackupAt;
+  const lockOn = Lock.isLockEnabled();
+  return [
+    { icon: 'fa-solid fa-wallet', title: 'Add your first wallet', desc: 'Cash, bank account, e-wallet — wherever your money actually sits.', done: wallets.length > 0, route: 'wallets' },
+    { icon: 'fa-solid fa-right-left', title: 'Log a transaction', desc: 'Tap + anywhere and record something you spent or earned.', done: txns.length > 0, route: 'transactions' },
+    { icon: 'fa-solid fa-sliders', title: 'Set a budget', desc: 'Pick one category you want to keep an eye on.', done: budgets.length > 0, route: 'budgets' },
+    { icon: 'fa-solid fa-hand-holding-dollar', title: 'Track a debt or bill', desc: 'So it shows up in reminders instead of catching you off guard.', done: hasDebtOrBill, route: 'debts' },
+    { icon: 'fa-solid fa-cloud-arrow-up', title: 'Back up your data', desc: 'Everything lives only on this device — protect it in one click.', done: backedUp, route: 'settings' },
+    { icon: 'fa-solid fa-lock', title: 'Turn on App Lock', desc: 'Optional, but recommended if anyone else uses this device.', done: lockOn, route: 'settings' },
+  ];
+}
+
 function renderHelp() {
+  const steps = helpQuickStartSteps();
+  const doneCount = steps.filter(s => s.done).length;
+  const pct = Math.round((doneCount / steps.length) * 100);
   return `
-  <div class="page-head"><div><h1>Help &amp; Guide</h1><p>Everything the app does, and how to use it.</p></div></div>
-  <div class="help-search-wrap"><i class="fa-solid fa-magnifying-glass"></i><input class="form-input" id="helpSearchInput" placeholder="Search the guide..."></div>
-  <div class="help-quickstart">
-    <div class="help-quickstart-step"><div class="help-quickstart-num">1</div><div class="help-quickstart-text"><strong>Add your wallets</strong><span>Cash, bank accounts, e-wallets, credit cards — anywhere you keep or owe money.</span></div></div>
-    <div class="help-quickstart-step"><div class="help-quickstart-num">2</div><div class="help-quickstart-text"><strong>Log a few transactions</strong><span>Use the + button. Categorize as you go — this is what powers every chart and report.</span></div></div>
-    <div class="help-quickstart-step"><div class="help-quickstart-num">3</div><div class="help-quickstart-text"><strong>Set a budget or two</strong><span>Pick the categories you actually want to watch — you don't have to budget everything.</span></div></div>
-    <div class="help-quickstart-step"><div class="help-quickstart-num">4</div><div class="help-quickstart-text"><strong>Add any debts or bills</strong><span>So they show up in projections and reminders instead of catching you off guard.</span></div></div>
-    <div class="help-quickstart-step"><div class="help-quickstart-num">5</div><div class="help-quickstart-text"><strong>Back up, and turn on App Lock</strong><span>Everything lives only on this device — Settings → Backup &amp; Data and Settings → Security.</span></div></div>
+  <div class="page-head"><div><h1>Help &amp; Guide</h1><p>New here? Start with the checklist below, then explore anything you're curious about.</p></div></div>
+
+  <div class="help-flow-card">
+    <div class="help-flow-title"><i class="fa-solid fa-diagram-project"></i> How your money flows through the app</div>
+    <div class="help-flow-diagram">
+      <div class="help-flow-node"><div class="hfn-icon mint"><i class="fa-solid fa-arrow-down"></i></div><span>Income</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon blue"><i class="fa-solid fa-wallet"></i></div><span>Wallets</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon gold"><i class="fa-solid fa-sliders"></i></div><span>Budgets, Bills, Debts &amp; Goals</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon violet"><i class="fa-solid fa-chart-pie"></i></div><span>Reports &amp; Insights</span></div>
+    </div>
+    <p class="form-hint" style="margin:12px 0 0;">Money comes in, sits in a wallet, gets planned or spent, and every step of that shows up automatically in your charts and reports below. That's the whole idea.</p>
   </div>
+
+  <div class="help-checklist-card">
+    <div class="help-checklist-top">
+      <div><div class="help-flow-title" style="margin-bottom:2px;"><i class="fa-solid fa-list-check"></i> Getting Started Checklist</div><span class="card-sub">${doneCount} of ${steps.length} done</span></div>
+      <div class="help-progress-ring" style="--pct:${pct}"><span>${pct}%</span></div>
+    </div>
+    <div class="help-checklist">
+      ${steps.map(s => `
+        <div class="help-check-step ${s.done ? 'done' : ''}" data-route="${s.route || ''}">
+          <div class="hcs-check">${s.done ? '<i class="fa-solid fa-check"></i>' : `<i class="${s.icon}"></i>`}</div>
+          <div class="hcs-text"><strong>${s.title}</strong><span>${s.desc}</span></div>
+          ${s.done ? '<span class="badge badge-mint" style="font-size:9.5px;">Done</span>' : (s.route ? `<button class="btn btn-secondary btn-sm hcs-go" data-route="${s.route}">Do it</button>` : '')}
+        </div>`).join('')}
+    </div>
+  </div>
+
+  <div class="help-jump-row">
+    ${HELP_SECTIONS.map((s, i) => `<button class="help-jump-chip" data-jump="${i}"><i class="${s.icon}" style="color:var(--${s.color});"></i> ${s.title}</button>`).join('')}
+  </div>
+
+  <div class="help-search-wrap"><i class="fa-solid fa-magnifying-glass"></i><input class="form-input" id="helpSearchInput" placeholder="Search the guide..."></div>
+
   <div id="helpSections">
     ${HELP_SECTIONS.map((s, i) => `
-      <div class="help-section" data-keywords="${escapeHtml((s.title + ' ' + s.keywords).toLowerCase())}" data-idx="${i}">
+      <div class="help-section" data-keywords="${escapeHtml((s.title + ' ' + s.subtitle + ' ' + s.keywords).toLowerCase())}" data-idx="${i}">
         <div class="help-section-header" data-idx="${i}">
-          <i class="${s.icon} help-icon"></i>
-          <span class="help-title">${s.title}</span>
+          <div class="help-icon-badge ${s.color}"><i class="${s.icon}"></i></div>
+          <div class="help-title-wrap"><span class="help-title">${s.title}</span><span class="help-subtitle">${s.subtitle}</span></div>
           <i class="fa-solid fa-chevron-down help-chevron"></i>
         </div>
-        <div class="help-section-body"><div class="help-section-inner">${s.html}</div></div>
+        <div class="help-section-body">
+          <div class="help-section-inner">
+            ${s.preview ? `<div class="help-preview-wrap">${s.preview}</div>` : ''}
+            ${s.html}
+            ${s.route ? `<button class="btn btn-secondary btn-sm help-cta" data-route="${s.route}"><i class="fa-solid fa-arrow-right"></i> ${s.cta}</button>` : ''}
+          </div>
+        </div>
       </div>`).join('')}
   </div>
   <div class="help-no-results" id="helpNoResults" hidden>No sections match your search.</div>
@@ -1992,6 +2097,17 @@ function wireHelpPage() {
   document.querySelectorAll('.help-section-header').forEach(header => {
     header.addEventListener('click', () => {
       header.closest('.help-section').classList.toggle('open');
+    });
+  });
+  document.querySelectorAll('.help-cta, .hcs-go').forEach(btn => {
+    btn.addEventListener('click', (e) => { e.stopPropagation(); navigate(btn.dataset.route); });
+  });
+  document.querySelectorAll('.help-jump-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const section = document.querySelector(`.help-section[data-idx="${chip.dataset.jump}"]`);
+      if (!section) return;
+      section.classList.add('open');
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
   const searchInput = document.getElementById('helpSearchInput');
@@ -3403,15 +3519,7 @@ function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
   lockOnCancel = onCancel;
   lockMode = mode;
   pinBuffer = '';
-
-  // Only clear the pending PIN when STARTING a new PIN flow.
-  // Do NOT clear it when moving from:
-  //   setup       -> setup-confirm
-  //   change-new  -> change-confirm
-  if (mode === 'setup' || mode === 'change-new') {
-    pendingNewPin = '';
-  }
-
+  pendingNewPin = '';
   document.getElementById('lockGate').classList.add('open');
   document.body.classList.add('no-scroll');
   renderLockGate();
@@ -3421,7 +3529,6 @@ function hideLockGate() {
   document.getElementById('lockGate').classList.remove('open');
   document.body.classList.remove('no-scroll');
   pinBuffer = '';
-  pendingNewPin = '';
 }
 
 function lockGateCopy() {
