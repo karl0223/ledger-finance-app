@@ -147,6 +147,7 @@ const ROUTES = {
   goals: { title: 'Savings Goals', render: renderGoals },
   bills: { title: 'Bills', render: renderBills },
   reports: { title: 'Reports', render: renderReports },
+  help: { title: 'Help & Guide', render: renderHelp },
   settings: { title: 'Settings', render: renderSettings },
 };
 
@@ -1852,6 +1853,160 @@ function renderAnalyticsCharts() {
 /* ============================================================
    SETTINGS
    ============================================================ */
+/* ============================================================
+   HELP & GUIDE
+   ============================================================ */
+const HELP_SECTIONS = [
+  {
+    icon: 'fa-solid fa-wallet', title: 'Wallets', keywords: 'wallet cash bank account balance archive',
+    html: `
+      <p>A <strong>wallet</strong> is anywhere you keep money — a cash pocket, a bank account, an e-wallet, a credit card. Every transaction moves money into, out of, or between wallets.</p>
+      <ul>
+        <li>Add a wallet from the <strong>Wallets</strong> page — pick a type and starting balance.</li>
+        <li>Drag the grip handle on a wallet card to reorder them; tap the card itself to see its transaction history.</li>
+        <li>Archiving a wallet hides it from pickers without deleting its history — use this instead of deleting once an account is closed.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-right-left', title: 'Transactions & Categories', keywords: 'transaction income expense transfer refund adjustment category tag flag',
+    html: `
+      <p>Every entry is one of five types: <strong>Income</strong>, <strong>Expense</strong>, <strong>Transfer</strong> (between your own wallets), <strong>Refund</strong>, or <strong>Adjustment</strong> (manual balance correction).</p>
+      <ul>
+        <li>Use the <strong>+</strong> button (top of Transactions, or the floating button on mobile) to log one quickly.</li>
+        <li><strong>Tags</strong> are free-form labels you can add to any transaction — type one and press Enter. Click a tag chip on any row to filter by it.</li>
+        <li><strong>Flag for review</strong> marks a transaction for a later look — flagged items show a small flag icon and can be filtered with the "Needs Review" chip.</li>
+        <li>The filter bar supports free-text search, type, category, wallet, tag, and flagged — combine as many as you like.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-robot', title: 'Automation Rules', keywords: 'automation rules category wallet default recurring auto',
+    html: `
+      <p>Automation Rules automatically set a category, wallet, tag, or review flag on <strong>new</strong> transactions that match conditions you define — found under <strong>Settings → Automation Rules</strong>.</p>
+      <ul>
+        <li>Example: <em>if merchant contains "Netflix" → set category to Subscriptions.</em></li>
+        <li>Rules only run on new transactions by default (editing an existing one won't get silently overridden) — use <strong>Run on Existing</strong> to apply rules retroactively.</li>
+        <li>Separately, <strong>Default Wallets by Category</strong> is a simpler shortcut: pick a category, and its usual wallet auto-fills when you're entering a transaction.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-sliders', title: 'Budgets', keywords: 'budget zero-based rollover allocation envelope',
+    html: `
+      <p>Set a spending ceiling per category and period. Switch between <strong>Traditional</strong> (budget whatever categories you like) and <strong>Zero-Based</strong> (every peso of income gets assigned somewhere) in <strong>Settings → General</strong>.</p>
+      <ul>
+        <li><strong>Rollover</strong> (Monthly budgets only) carries unused budget into next month — or carries an overspend forward as a smaller budget, the same way a paper envelope would. Turn it on per-budget in the budget form.</li>
+        <li>The budget card always shows the <em>effective</em> amount (your set allocation plus any rolled-over amount), so what you see is what you actually have left.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-hand-holding-dollar', title: 'Debts', keywords: 'debt payoff avalanche snowball balance adjustment interest apr',
+    html: `
+      <p>Track anything you're paying down — credit cards, loans, anything with a balance and (optionally) interest.</p>
+      <ul>
+        <li>Enter the <strong>Original Principal</strong> and <strong>Number of Months to Pay</strong> and the monthly payment auto-calculates — edit it yourself if your real payment differs.</li>
+        <li><strong>Adjust Balance</strong> lets you correct the tracked balance to match a statement, with a required reason — every adjustment is logged in the debt's audit trail alongside its payment history, so nothing changes silently.</li>
+        <li>The <strong>Payoff Planner</strong> (button on the Debts page) simulates paying off everything together under <strong>Avalanche</strong> (highest interest rate first — minimizes total interest) or <strong>Snowball</strong> (smallest balance first — faster early wins) and shows how much extra monthly payment saves in time and interest.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-file-invoice-dollar', title: 'Bills & Subscriptions', keywords: 'bills recurring subscription detection due date autopay',
+    html: `
+      <p>Bills track upcoming, recurring obligations — rent, utilities, subscriptions — with due dates and reminders.</p>
+      <ul>
+        <li>Recurrence options: Weekly, Monthly, Yearly, or semi-monthly cutoffs (15th/30th).</li>
+        <li><strong>Detected Recurring Charges</strong> (top of the Bills page) automatically spots expenses that repeat on a regular schedule but were never set up as a Bill — a good way to notice forgotten subscriptions. Convert one with a click, or dismiss it if it's not actually recurring.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-bullseye', title: 'Savings Goals', keywords: 'goals savings target contribute',
+    html: `<p>Set a target amount and (optionally) a deadline, then log contributions as you go. Goals track progress independently of any wallet or budget.</p>`,
+  },
+  {
+    icon: 'fa-solid fa-money-check-dollar', title: 'Paycheck Allocator', keywords: 'paycheck allocator split income',
+    html: `<p>When income arrives, use the Paycheck Allocator to split it across wallets, budgets, and goals in one step, instead of manually moving money around after each deposit.</p>`,
+  },
+  {
+    icon: 'fa-solid fa-chart-pie', title: 'Analytics & Reports', keywords: 'analytics reports health score net worth forecast tag report export csv excel',
+    html: `
+      <ul>
+        <li>The <strong>Financial Health Score</strong> blends your savings rate, budget discipline, bill payment history, and emergency-fund coverage into one number.</li>
+        <li><strong>Net Worth Trend</strong> shows your cash balance history, plus a dashed <strong>forecast</strong> continuing forward at your recent average monthly pace.</li>
+        <li><strong>Reports</strong> covers monthly summaries, wallets, expenses, income, budgets, savings, and a <strong>Tag Report</strong> — each exportable to CSV, Excel, or a printable page.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-lock', title: 'Security (App Lock)', keywords: 'security pin lock biometric password',
+    html: `
+      <p>Turn on a 4-digit PIN lock in <strong>Settings → Security</strong>. The app auto-locks after a period of inactivity you choose (or never, if set to manual only), and you can lock it immediately from the sidebar profile menu.</p>
+      <ul>
+        <li><strong>Biometric unlock</strong> (Face/Touch ID, Windows Hello, Android biometrics) is available as a shortcut on top of the PIN, where your device/browser supports it — the PIN always still works as a fallback.</li>
+        <li>There's no account or server behind this app, so there's no password recovery — "Forgot PIN" removes the lock (not your data) so you can set a new one.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-cloud-arrow-up', title: 'Backup & Data', keywords: 'backup restore export import cloud drive dropbox encrypted',
+    html: `
+      <p>Everything lives only on this device's local storage — there's no server. <strong>Settings → Backup & Data</strong> is where you protect against losing it.</p>
+      <ul>
+        <li><strong>Backup Now (Encrypted)</strong> is the recommended option — password-protects the file, so it's safe to place in Google Drive, Dropbox, or OneDrive. On supported browsers you can pick exactly where to save it, including a folder your cloud provider already syncs.</li>
+        <li>A reminder banner appears if it's been a while since your last backup — configurable or off entirely.</li>
+        <li><strong>Restore</strong> accepts either an encrypted or plain backup file, or an Excel file for importing transactions specifically.</li>
+      </ul>`,
+  },
+  {
+    icon: 'fa-solid fa-users', title: 'Multiple Profiles', keywords: 'profile switch multiple household',
+    html: `<p>Each profile is a fully separate set of data (its own wallets, transactions, everything) — useful for separating personal and business finances, for example. Switch or manage profiles from the sidebar profile menu at the bottom.</p>`,
+  },
+  {
+    icon: 'fa-solid fa-keyboard', title: 'Command Palette & Shortcuts', keywords: 'keyboard shortcuts command palette search',
+    html: `<p>Press <code>Ctrl</code> <code>K</code> (or tap the search bar) to open the command palette — jump to any page or action without touching the sidebar.</p>`,
+  },
+];
+
+function renderHelp() {
+  return `
+  <div class="page-head"><div><h1>Help &amp; Guide</h1><p>Everything the app does, and how to use it.</p></div></div>
+  <div class="help-search-wrap"><i class="fa-solid fa-magnifying-glass"></i><input class="form-input" id="helpSearchInput" placeholder="Search the guide..."></div>
+  <div class="help-quickstart">
+    <div class="help-quickstart-step"><div class="help-quickstart-num">1</div><div class="help-quickstart-text"><strong>Add your wallets</strong><span>Cash, bank accounts, e-wallets, credit cards — anywhere you keep or owe money.</span></div></div>
+    <div class="help-quickstart-step"><div class="help-quickstart-num">2</div><div class="help-quickstart-text"><strong>Log a few transactions</strong><span>Use the + button. Categorize as you go — this is what powers every chart and report.</span></div></div>
+    <div class="help-quickstart-step"><div class="help-quickstart-num">3</div><div class="help-quickstart-text"><strong>Set a budget or two</strong><span>Pick the categories you actually want to watch — you don't have to budget everything.</span></div></div>
+    <div class="help-quickstart-step"><div class="help-quickstart-num">4</div><div class="help-quickstart-text"><strong>Add any debts or bills</strong><span>So they show up in projections and reminders instead of catching you off guard.</span></div></div>
+    <div class="help-quickstart-step"><div class="help-quickstart-num">5</div><div class="help-quickstart-text"><strong>Back up, and turn on App Lock</strong><span>Everything lives only on this device — Settings → Backup &amp; Data and Settings → Security.</span></div></div>
+  </div>
+  <div id="helpSections">
+    ${HELP_SECTIONS.map((s, i) => `
+      <div class="help-section" data-keywords="${escapeHtml((s.title + ' ' + s.keywords).toLowerCase())}" data-idx="${i}">
+        <div class="help-section-header" data-idx="${i}">
+          <i class="${s.icon} help-icon"></i>
+          <span class="help-title">${s.title}</span>
+          <i class="fa-solid fa-chevron-down help-chevron"></i>
+        </div>
+        <div class="help-section-body"><div class="help-section-inner">${s.html}</div></div>
+      </div>`).join('')}
+  </div>
+  <div class="help-no-results" id="helpNoResults" hidden>No sections match your search.</div>
+  `;
+}
+
+function wireHelpPage() {
+  document.querySelectorAll('.help-section-header').forEach(header => {
+    header.addEventListener('click', () => {
+      header.closest('.help-section').classList.toggle('open');
+    });
+  });
+  const searchInput = document.getElementById('helpSearchInput');
+  if (searchInput) searchInput.addEventListener('input', Utils.debounce(() => {
+    const q = searchInput.value.trim().toLowerCase();
+    let anyVisible = false;
+    document.querySelectorAll('.help-section').forEach(section => {
+      const match = !q || section.dataset.keywords.includes(q);
+      section.classList.toggle('filtered-out', !match);
+      if (match) { anyVisible = true; if (q) section.classList.add('open'); }
+    });
+    document.getElementById('helpNoResults').hidden = anyVisible;
+  }, 200));
+}
+
 function renderSettings() {
   const s = state.settings;
   return `
@@ -2585,6 +2740,7 @@ function wireRouteEvents(route) {
   else if (route === 'wallets') { wireWalletDragSort(); }
   else if (route === 'paycheck') { initPaycheckWizard(); }
   else if (route === 'settings') { wireSettingsTabs(); }
+  else if (route === 'help') { wireHelpPage(); }
 }
 
 function wireTransactionFilters() {
@@ -2843,6 +2999,7 @@ function paletteCommands() {
     { icon: 'fa-solid fa-chart-pie', label: 'Go to Analytics', group: 'Navigate', onSelect: () => navigate('analytics') },
     { icon: 'fa-solid fa-chart-line', label: 'Go to Reports', group: 'Navigate', onSelect: () => navigate('reports') },
     { icon: 'fa-solid fa-gear', label: 'Go to Settings', group: 'Navigate', onSelect: () => navigate('settings') },
+    { icon: 'fa-regular fa-circle-question', label: 'Go to Help & Guide', group: 'Navigate', onSelect: () => navigate('help') },
     { icon: 'fa-solid fa-plus', label: 'Add Transaction', group: 'Actions', onSelect: () => openTransactionForm() },
     { icon: 'fa-solid fa-right-left', label: 'Transfer Funds', group: 'Actions', onSelect: () => openTransferForm() },
     { icon: 'fa-solid fa-wallet', label: 'Create New Wallet', group: 'Actions', onSelect: () => openWalletForm() },
@@ -3539,6 +3696,7 @@ function wireProfileCreateForm(isFirst) {
     Storage.setActiveProfileId(profile.id);
     hideProfileGate();
     startApp();
+    if (isFirst) setTimeout(() => toast('Welcome! Check out Help & Guide in the sidebar any time you want a walkthrough.', 'success'), 500);
   });
 }
 
