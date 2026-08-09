@@ -72,6 +72,15 @@ function periodRange(budget) {
   }
 }
 
+function summaryFromSpent(budget, spent) {
+  const carry = (budget.rolloverEnabled && budget.period === 'Monthly') ? round2(budget.rolloverCarry || 0) : 0;
+  const effectiveAllocated = round2(budget.allocated + carry);
+  const remaining = round2(effectiveAllocated - spent);
+  const progress = effectiveAllocated > 0 ? Math.min(100, round2((spent / effectiveAllocated) * 100)) : 0;
+  const over = spent > effectiveAllocated;
+  return { spent, remaining, progress, over, allocated: budget.allocated, carry, effectiveAllocated };
+}
+
 export function budgetSpent(budget) {
   const s = getState();
   const [start, end] = periodRange(budget);
@@ -81,17 +90,50 @@ export function budgetSpent(budget) {
 }
 
 export function budgetSummary(budget) {
-  const spent = budgetSpent(budget);
-  const carry = (budget.rolloverEnabled && budget.period === 'Monthly') ? round2(budget.rolloverCarry || 0) : 0;
-  const effectiveAllocated = round2(budget.allocated + carry);
-  const remaining = round2(effectiveAllocated - spent);
-  const progress = effectiveAllocated > 0 ? Math.min(100, round2((spent / effectiveAllocated) * 100)) : 0;
-  const over = spent > effectiveAllocated;
-  return { spent, remaining, progress, over, allocated: budget.allocated, carry, effectiveAllocated };
+  return summaryFromSpent(budget, budgetSpent(budget));
 }
 
+/**
+ * Same results as calling budgetSummary() on every budget, but shares the
+ * transaction scan across budgets that resolve to the same period range
+ * instead of each budget independently re-scanning the full transactions
+ * array. This matters because every period type except "Custom" is
+ * computed purely from today's date, not from anything budget-specific —
+ * e.g. every "Monthly" budget resolves to the exact same [start,end]
+ * regardless of its category — so in the common case (most budgets on the
+ * default Monthly period) this collapses what was N full scans into 1.
+ *
+ * Numerically identical to the old per-budget loop: each category's spent
+ * total is still the sum of that category's matching transactions in the
+ * same array order, rounded once at the end — grouping by range only
+ * changes how many passes it takes to get there, never what's summed.
+ */
 export function allBudgetSummaries() {
-  return getBudgets().map(b => ({ budget: b, ...budgetSummary(b) }));
+  const budgets = getBudgets();
+  if (budgets.length === 0) return [];
+  const s = getState();
+
+  const withRange = budgets.map(b => {
+    const [start, end] = periodRange(b);
+    return { budget: b, key: `${start}|${end}`, start, end };
+  });
+
+  const rangeGroups = new Map(); // "start|end" -> { start, end, rawTotals: Map<category, unrounded sum> }
+  withRange.forEach(({ key, start, end }) => {
+    if (!rangeGroups.has(key)) rangeGroups.set(key, { start, end, rawTotals: new Map() });
+  });
+
+  rangeGroups.forEach(group => {
+    for (const t of s.transactions) {
+      if (t.type !== 'expense' || t.date < group.start || t.date > group.end) continue;
+      group.rawTotals.set(t.category, (group.rawTotals.get(t.category) || 0) + t.amount);
+    }
+  });
+
+  return withRange.map(({ budget: b, key }) => {
+    const spent = round2(rangeGroups.get(key).rawTotals.get(b.category) || 0);
+    return { budget: b, ...summaryFromSpent(b, spent) };
+  });
 }
 
 function categorySpendInRange(category, start, end) {
