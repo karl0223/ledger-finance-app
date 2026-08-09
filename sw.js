@@ -8,7 +8,7 @@
 // the new files actually get fetched instead of serving stale ones forever.
 // ==========================================================================
 
-const CACHE_NAME = 'ledger-shell-v1';
+const CACHE_NAME = 'ledger-shell-v2';
 const RUNTIME_CACHE = 'ledger-runtime-v1';
 
 const APP_SHELL = [
@@ -37,6 +37,7 @@ const APP_SHELL = [
   './assets/js/storage.js',
   './assets/js/transactionEngine.js',
   './assets/js/utilities.js',
+  './assets/js/vendorLoader.js',
   './assets/js/walletEngine.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',

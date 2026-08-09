@@ -15,6 +15,7 @@ import * as Reports from './reportEngine.js';
 import * as Settings from './settings.js';
 import * as Lock from './lockEngine.js';
 import * as Automation from './automationEngine.js';
+import { loadXLSX, loadSortable } from './vendorLoader.js';
 
 const { formatMoney, formatCompact, formatDate, escapeHtml, uid, todayISO, nowTime, relativeTime, daysUntil,
   WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel, addMonths } = Utils;
@@ -28,6 +29,7 @@ let state = null;
 const pageContent = document.getElementById('pageContent');
 let currentRoute = 'dashboard';
 let currentSubState = {}; // per-route ephemeral UI state (filters, selected wallet, etc.)
+let dashboardCtx = null; // set only while rendering the dashboard route — see navigate()
 
 document.addEventListener('DOMContentLoaded', boot);
 
@@ -145,6 +147,7 @@ const ROUTES = {
   goals: { title: 'Savings Goals', render: renderGoals },
   bills: { title: 'Bills', render: renderBills },
   reports: { title: 'Reports', render: renderReports },
+  help: { title: 'Help & Guide', render: renderHelp },
   settings: { title: 'Settings', render: renderSettings },
 };
 
@@ -154,6 +157,7 @@ function navigate(route, params = {}) {
   currentSubState = params;
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.route === route));
   Charts.destroyAllCharts();
+  dashboardCtx = route === 'dashboard' ? Analytics.buildDashboardContext() : null;
   pageContent.innerHTML = `<div class="route-view">${ROUTES[route].render(params)}</div>`;
   wireRouteEvents(route);
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
@@ -213,7 +217,7 @@ function wireTopbar() {
     const newTheme = state.settings.theme === 'dark' ? 'light' : 'dark';
     Settings.updateSettings({ theme: newTheme });
     document.getElementById('themeToggleBtn').innerHTML = newTheme === 'dark' ? '<i class="fa-solid fa-sun"></i>' : '<i class="fa-solid fa-moon"></i>';
-    rerender();
+    Charts.updateChartsTheme();
   });
   document.getElementById('notifBtn').addEventListener('click', toggleNotifDrawer);
   document.getElementById('avatarBtn').addEventListener('click', (e) => {
@@ -437,13 +441,13 @@ function walletChipText(w) { return w ? escapeHtml(w.name) : 'Unknown'; }
    DASHBOARD
    ============================================================ */
 function renderDashboard() {
-  const totals = Analytics.dashboardTotals();
-  const health = Analytics.financialHealthScore();
+  const totals = Analytics.dashboardTotals(dashboardCtx);
+  const health = Analytics.financialHealthScore(dashboardCtx);
   const recent = Txns.recentTransactions(6);
-  const budgetSums = Budgets.allBudgetSummaries().slice(0, 4);
+  const budgetSums = dashboardCtx.budgetSummaries.slice(0, 4);
   const upcomingBills = Bills.upcomingBills(4);
   const goals = Goals.getGoals().slice(0, 2).map(g => ({ goal: g, ...Goals.goalSummary(g) }));
-  const forecast = Analytics.forecastNetWorth(6, 3);
+  const forecast = dashboardCtx.forecast;
 
   const ringCirc = 2 * Math.PI * 34;
   const ringOffset = ringCirc - (health.score / 100) * ringCirc;
@@ -616,7 +620,7 @@ function buildNetWorthForecastChartData(historicalPoints, forecast) {
 
 function renderDashboardCharts() {
   const nwt = Analytics.netWorthTimeline(30);
-  const forecast = Analytics.forecastNetWorth(6, 3);
+  const forecast = dashboardCtx.forecast;
   const nw = buildNetWorthForecastChartData(nwt, forecast);
   Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
 
@@ -786,6 +790,17 @@ function saveWalletFromForm(id) {
 /* ============================================================
    TRANSACTIONS
    ============================================================ */
+function txTableBodyHtml(list) {
+  return list.length ? list.map(txTableRow).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-regular fa-file-lines"></i>No transactions match your filters.</div></td></tr>`;
+}
+
+function txFilterPillsHtml(f) {
+  return `
+    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
+    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}`;
+}
+
 function renderTransactions() {
   const f = currentSubState.filters || {};
   const list = Txns.getTransactions(f);
@@ -812,15 +827,13 @@ function renderTransactions() {
       <option value="">All Wallets</option>
       ${Wallets.getWallets().map(w => `<option value="${w.id}" ${f.walletId===w.id?'selected':''}>${w.name}</option>`).join('')}
     </select>
-    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
-    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
-    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}
+    <div id="txFilterPills" style="display:contents;">${txFilterPillsHtml(f)}</div>
   </div>
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Wallet</th><th>Type</th><th>Payment</th><th style="text-align:right;">Amount</th><th></th></tr></thead>
       <tbody>
-        ${list.length ? list.map(txTableRow).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-regular fa-file-lines"></i>No transactions match your filters.</div></td></tr>`}
+        ${txTableBodyHtml(list)}
       </tbody>
     </table>
   </div>`;
@@ -852,6 +865,61 @@ function txTableRow(t) {
 }
 function badgeClassForType(type) {
   return { income: 'badge-mint', expense: 'badge-coral', transfer: 'badge-blue', adjustment: 'badge-amber', refund: 'badge-violet' }[type] || 'badge-neutral';
+}
+
+/** Filter changes on the Transactions page (search typing, dropdown
+ *  changes, clear, flagged toggle, tag filter) patch only what actually
+ *  needs to change instead of rebuilding the whole page — see the
+ *  surrounding comment block for why (this is what stops the search box
+ *  losing focus/cursor position while the user is still typing).
+ *  syncControls should be passed when the filter change didn't originate
+ *  from the search input or the three selects themselves (e.g. "Clear
+ *  filters", or a tag-chip click) — those need their displayed value reset
+ *  to match; a change that DID originate from the user directly typing/
+ *  selecting doesn't, since the control the user just touched already
+ *  shows the right thing. */
+function applyTransactionFilters(filters, { syncControls = false } = {}) {
+  currentSubState = { filters };
+  if (currentRoute !== 'transactions') { navigate('transactions', { filters }); return; }
+
+  const list = Txns.getTransactions(filters);
+  const countEl = document.querySelector('.page-head p');
+  if (countEl) countEl.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found`;
+  const pillsEl = document.getElementById('txFilterPills');
+  if (pillsEl) pillsEl.innerHTML = txFilterPillsHtml(filters);
+  const tbody = document.querySelector('.data-table tbody');
+  if (tbody) tbody.innerHTML = txTableBodyHtml(list);
+
+  if (syncControls) {
+    const searchEl = document.getElementById('txSearchInput'); if (searchEl) searchEl.value = filters.query || '';
+    const typeEl = document.getElementById('txTypeFilter'); if (typeEl) typeEl.value = filters.type || '';
+    const catEl = document.getElementById('txCategoryFilter'); if (catEl) catEl.value = filters.category || '';
+    const walletEl = document.getElementById('txWalletFilter'); if (walletEl) walletEl.value = filters.walletId || '';
+  }
+}
+
+/** Refreshes just the Transactions page's table + count (plus the
+ *  persistent topbar's net worth figure, since an edit/delete can change
+ *  wallet balances) after a transaction is created, edited, or deleted
+ *  while that page is the one currently on screen — nothing else visible
+ *  needs to change, since no wallet balances, budgets, or stat cards live
+ *  on this page itself. Re-derives the list from the exact same
+ *  Txns.getTransactions(currentSubState.filters) call the full page render
+ *  would use, so an edit that changes a transaction's category/date/etc.
+ *  still correctly makes it appear, disappear, or move within the current
+ *  filtered/sorted view — this is not a naive "patch the one row in
+ *  place" that could go stale. Every other route keeps calling the
+ *  existing rerender(), unchanged — this only ever fires when the
+ *  Transactions page itself is what's on screen. */
+function refreshTransactionsView() {
+  if (currentRoute !== 'transactions') { rerender(); return; }
+  const filters = currentSubState.filters || {};
+  const list = Txns.getTransactions(filters);
+  const countEl = document.querySelector('.page-head p');
+  if (countEl) countEl.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found`;
+  const tbody = document.querySelector('.data-table tbody');
+  if (tbody) tbody.innerHTML = txTableBodyHtml(list);
+  updateTopbarNetWorth(); // a create/edit/delete can change wallet balances, and net worth lives in the persistent topbar, visible on every route
 }
 
 function transactionFormHtml(t = null, presetType = 'expense') {
@@ -1024,7 +1092,7 @@ function saveTxFromForm(id) {
     toast(ruled.appliedRuleNames.length ? `Transaction added. Rule applied: ${ruled.appliedRuleNames.join(', ')}.` : 'Transaction added.', 'success');
   }
   closeModal();
-  rerender();
+  refreshTransactionsView();
 }
 
 /* ============================================================
@@ -1785,6 +1853,276 @@ function renderAnalyticsCharts() {
 /* ============================================================
    SETTINGS
    ============================================================ */
+/* ============================================================
+   HELP & GUIDE
+   ============================================================ */
+const HELP_SECTIONS = [
+  {
+    icon: 'fa-solid fa-wallet', color: 'mint', title: 'Wallets', subtitle: 'Where your money actually lives',
+    keywords: 'wallet cash bank account balance archive',
+    preview: `<div class="help-preview-wallet">
+      <div class="hpw-icon"><i class="fa-solid fa-wallet"></i></div>
+      <div class="hpw-text"><div class="hpw-name">Cash Wallet</div><div class="hpw-type">E-wallet</div></div>
+      <div class="hpw-amount">₱5,000</div>
+    </div>`,
+    html: `
+      <p>Think of a wallet as any place you keep or owe money — your cash, a bank account, GCash, a credit card. Every peso you track has to belong to one.</p>
+      <ul>
+        <li><strong>Start here first.</strong> Add each wallet you actually use, with today's real balance.</li>
+        <li>Drag a wallet card to reorder it, or tap it to see everything that's happened in it.</li>
+        <li>Closed an account? <strong>Archive</strong> it instead of deleting — you keep the history, it just gets out of the way.</li>
+      </ul>`,
+    route: 'wallets', cta: 'Go to Wallets',
+  },
+  {
+    icon: 'fa-solid fa-right-left', color: 'blue', title: 'Transactions & Tags', subtitle: 'Every peso in or out, logged',
+    keywords: 'transaction income expense transfer refund adjustment category tag flag',
+    preview: `<div class="help-preview-tx">
+      <div class="hpt-row"><span class="hpt-dot income"><i class="fa-solid fa-arrow-down"></i></span><span class="hpt-label">Salary</span><span class="hpt-amt income">+₱25,000</span></div>
+      <div class="hpt-row"><span class="hpt-dot expense"><i class="fa-solid fa-arrow-up"></i></span><span class="hpt-label">Groceries</span><span class="hpt-amt expense">-₱850</span></div>
+    </div>`,
+    html: `
+      <p>A transaction is just "money moved." Five kinds: <strong>Income</strong> (money in), <strong>Expense</strong> (money out), <strong>Transfer</strong> (between your own wallets), <strong>Refund</strong>, and <strong>Adjustment</strong> (fixing a wrong balance).</p>
+      <ul>
+        <li>Tap the <strong>+</strong> button anywhere in the app to log one — it only takes a few seconds.</li>
+        <li>Pick a <strong>category</strong> so your charts and reports make sense later — this is the single most useful habit in the whole app.</li>
+        <li><strong>Tags</strong> are optional extra labels (like "business trip" or "Christmas") — type one and hit Enter. Tap any tag chip later to instantly filter by it.</li>
+        <li>Not sure what a transaction is for yet? Mark it <strong>flagged for review</strong> and sort it out later.</li>
+      </ul>`,
+    route: 'transactions', cta: 'Go to Transactions',
+  },
+  {
+    icon: 'fa-solid fa-robot', color: 'violet', title: 'Automation Rules', subtitle: 'Let the app categorize things for you',
+    keywords: 'automation rules category wallet default recurring auto',
+    preview: `<div class="help-preview-flow">
+      <span class="hpf-chip if">If merchant has "Netflix"</span>
+      <i class="fa-solid fa-arrow-right hpf-arrow"></i>
+      <span class="hpf-chip then">Set category: Subscriptions</span>
+    </div>`,
+    html: `
+      <p>Tired of picking the same category for the same transaction every single time? Set a rule once, in <strong>Settings → Automation Rules</strong>, and the app does it for you from then on.</p>
+      <ul>
+        <li>Example: <em>if the merchant contains "Netflix" → set category to Subscriptions.</em></li>
+        <li>Rules only apply to <strong>new</strong> transactions automatically — use <strong>Run on Existing</strong> if you want a rule to clean up your past entries too.</li>
+        <li>There's also a simpler shortcut, <strong>Default Wallets by Category</strong> — pick a category and its usual wallet fills in by itself.</li>
+      </ul>`,
+    route: 'settings', cta: 'Go to Settings',
+  },
+  {
+    icon: 'fa-solid fa-sliders', color: 'gold', title: 'Budgets', subtitle: 'A spending limit that keeps you honest',
+    keywords: 'budget zero-based rollover allocation envelope',
+    preview: `<div class="help-preview-budget">
+      <div class="hpb-top"><span>Groceries</span><span class="mono">₱3,200 / ₱5,000</span></div>
+      <div class="progress thin"><div class="progress-fill" style="width:64%"></div></div>
+    </div>`,
+    html: `
+      <p>Pick a category and set how much you want to spend on it per month. The app tracks it automatically as you log expenses — no manual math.</p>
+      <ul>
+        <li>You don't have to budget every category — just the ones you actually want to watch.</li>
+        <li>Prefer to plan your whole paycheck down to zero? Switch to <strong>Zero-Based</strong> mode in Settings → General.</li>
+        <li><strong>Rollover</strong> carries what you didn't spend into next month (or carries an overspend forward as less room) — turn it on per-budget if you want that.</li>
+      </ul>`,
+    route: 'budgets', cta: 'Go to Budgets',
+  },
+  {
+    icon: 'fa-solid fa-hand-holding-dollar', color: 'coral', title: 'Debts', subtitle: 'Anything you owe and are paying off',
+    keywords: 'debt payoff avalanche snowball balance adjustment interest apr',
+    preview: `<div class="help-preview-debt">
+      <div class="hpd-bar"><div class="hpd-fill" style="width:38%"></div></div>
+      <div class="hpd-labels"><span>₱38,000 left</span><span class="text-low">of ₱100,000</span></div>
+    </div>`,
+    html: `
+      <p>Credit cards, loans, anything with a balance you're chipping away at. Enter the amount and how many months you want to pay it off in, and the monthly payment works itself out.</p>
+      <ul>
+        <li>Statement doesn't match what the app shows? Use <strong>Adjust Balance</strong> — it asks for a reason and keeps a full history, so nothing changes quietly.</li>
+        <li>Got more than one debt? The <strong>Payoff Planner</strong> shows you two strategies side by side: pay the highest-interest one first (saves the most money) or the smallest balance first (fastest wins to keep you motivated) — and how much extra you'd save by paying a bit more each month.</li>
+      </ul>`,
+    route: 'debts', cta: 'Go to Debts',
+  },
+  {
+    icon: 'fa-solid fa-file-invoice-dollar', color: 'amber', title: 'Bills & Subscriptions', subtitle: 'Never get surprised by a due date',
+    keywords: 'bills recurring subscription detection due date autopay',
+    preview: `<div class="help-preview-bill"><i class="fa-solid fa-calendar-days"></i><div><div class="hpbill-name">Electric Bill</div><div class="hpbill-due text-negative">Due in 3 days</div></div></div>`,
+    html: `
+      <p>Bills are the recurring stuff — rent, electricity, subscriptions. Set it up once with how often it repeats, and the app reminds you before it's due.</p>
+      <ul>
+        <li>Repeats weekly, monthly, yearly, or on a specific cutoff day (15th/30th) — whatever matches your actual bill.</li>
+        <li>Check the top of the Bills page for <strong>Detected Recurring Charges</strong> — the app quietly notices expenses that repeat on a schedule but were never set up as a Bill. Great for catching a subscription you forgot about.</li>
+      </ul>`,
+    route: 'bills', cta: 'Go to Bills',
+  },
+  {
+    icon: 'fa-solid fa-bullseye', color: 'mint', title: 'Savings Goals', subtitle: 'Save toward something specific',
+    keywords: 'goals savings target contribute',
+    preview: `<div class="help-preview-budget"><div class="hpb-top"><span>New Laptop</span><span class="mono">₱18,000 / ₱40,000</span></div><div class="progress thin"><div class="progress-fill" style="width:45%;background:linear-gradient(90deg, var(--blue), #8bb0ff);"></div></div></div>`,
+    html: `<p>Set a target amount — a trip, an emergency fund, a gadget — and log contributions whenever you put money toward it. It's tracked on its own, separate from your regular budgets.</p>`,
+    route: 'goals', cta: 'Go to Goals',
+  },
+  {
+    icon: 'fa-solid fa-money-check-dollar', color: 'blue', title: 'Paycheck Allocator', subtitle: 'Split a new paycheck in one go',
+    keywords: 'paycheck allocator split income',
+    html: `<p>Every time income lands, instead of manually moving money to five different places, use the Paycheck Allocator to split it across wallets, budgets, and goals in a single step.</p>`,
+    route: 'paycheck', cta: 'Go to Paycheck Allocator',
+  },
+  {
+    icon: 'fa-solid fa-chart-pie', color: 'violet', title: 'Analytics & Reports', subtitle: 'See the big picture',
+    keywords: 'analytics reports health score net worth forecast tag report export csv excel',
+    preview: `<div class="help-preview-chart"><div class="hpc-bar" style="height:40%"></div><div class="hpc-bar" style="height:70%"></div><div class="hpc-bar" style="height:55%"></div><div class="hpc-bar" style="height:85%"></div><div class="hpc-bar" style="height:60%"></div></div>`,
+    html: `
+      <ul>
+        <li>Your <strong>Financial Health Score</strong> blends savings rate, budget discipline, bill punctuality, and emergency-fund coverage into one easy number.</li>
+        <li><strong>Net Worth Trend</strong> shows where your cash has been — and a dashed line projecting where it's headed if your recent habits continue.</li>
+        <li><strong>Reports</strong> gives you clean summaries (and CSV/Excel export) for any month, category, wallet, or tag.</li>
+      </ul>`,
+    route: 'analytics', cta: 'Go to Analytics',
+  },
+  {
+    icon: 'fa-solid fa-lock', color: 'coral', title: 'Security (App Lock)', subtitle: 'Keep this private, even on a shared device',
+    keywords: 'security pin lock biometric password',
+    preview: `<div class="help-preview-pin">${[1,1,1,0].map(f=>`<span class="hpp-dot ${f?'filled':''}"></span>`).join('')}</div>`,
+    html: `
+      <p>Turn on a 4-digit PIN in <strong>Settings → Security</strong> so the app doesn't just open for anyone who picks up your device.</p>
+      <ul>
+        <li>It auto-locks after a few minutes of inactivity (you choose how long), and you can lock it instantly from the sidebar profile menu.</li>
+        <li>If your device supports it, turn on <strong>biometric unlock</strong> as a faster shortcut — your PIN still always works as backup.</li>
+        <li>No account, no server, no password recovery — "Forgot PIN" removes the lock only, never your data, so you can set a fresh one.</li>
+      </ul>`,
+    route: 'settings', cta: 'Go to Settings',
+  },
+  {
+    icon: 'fa-solid fa-cloud-arrow-up', color: 'mint', title: 'Backup & Data', subtitle: 'Your data lives only on this device',
+    keywords: 'backup restore export import cloud drive dropbox encrypted',
+    preview: `<div class="help-preview-cloud"><i class="fa-solid fa-cloud-arrow-up"></i><span class="text-positive"><i class="fa-solid fa-check-circle"></i> Backed up today</span></div>`,
+    html: `
+      <p>This is the single most important thing to set up. There's no account and no server — if this device is lost, damaged, or its storage is cleared, unbacked-up data is gone for good.</p>
+      <ul>
+        <li>Go to <strong>Settings → Backup & Data</strong> and hit <strong>Backup Now (Encrypted)</strong>. On most computers you'll be able to choose exactly where it saves — pick a folder your Google Drive or Dropbox already syncs, and you've got a real cloud backup with no extra setup.</li>
+        <li>You'll get a gentle reminder if it's been a while since your last backup.</li>
+      </ul>`,
+    route: 'settings', cta: 'Go to Settings',
+  },
+  {
+    icon: 'fa-solid fa-users', color: 'blue', title: 'Multiple Profiles', subtitle: 'Separate sets of data on one device',
+    keywords: 'profile switch multiple household',
+    html: `<p>Each profile is completely separate — its own wallets, transactions, everything. Handy for keeping personal and business finances apart. Switch or manage profiles from the menu at the bottom of the sidebar.</p>`,
+  },
+  {
+    icon: 'fa-solid fa-keyboard', color: 'gold', title: 'Command Palette & Shortcuts', subtitle: 'Get anywhere without touching the sidebar',
+    keywords: 'keyboard shortcuts command palette search',
+    html: `<p>Press <code>Ctrl</code> <code>K</code> (or tap the search bar up top) any time to jump straight to a page or action by typing a few letters.</p>`,
+  },
+];
+
+function helpQuickStartSteps() {
+  const wallets = Wallets.getWallets({ includeArchived: true });
+  const txns = Txns.getTransactions();
+  const budgets = Budgets.getBudgets();
+  const hasDebtOrBill = Debts.getDebts().length > 0 || Bills.getBills().length > 0;
+  const backedUp = !!Settings.backupStatus().lastBackupAt;
+  const lockOn = Lock.isLockEnabled();
+  return [
+    { icon: 'fa-solid fa-wallet', title: 'Add your first wallet', desc: 'Cash, bank account, e-wallet — wherever your money actually sits.', done: wallets.length > 0, route: 'wallets' },
+    { icon: 'fa-solid fa-right-left', title: 'Log a transaction', desc: 'Tap + anywhere and record something you spent or earned.', done: txns.length > 0, route: 'transactions' },
+    { icon: 'fa-solid fa-sliders', title: 'Set a budget', desc: 'Pick one category you want to keep an eye on.', done: budgets.length > 0, route: 'budgets' },
+    { icon: 'fa-solid fa-hand-holding-dollar', title: 'Track a debt or bill', desc: 'So it shows up in reminders instead of catching you off guard.', done: hasDebtOrBill, route: 'debts' },
+    { icon: 'fa-solid fa-cloud-arrow-up', title: 'Back up your data', desc: 'Everything lives only on this device — protect it in one click.', done: backedUp, route: 'settings' },
+    { icon: 'fa-solid fa-lock', title: 'Turn on App Lock', desc: 'Optional, but recommended if anyone else uses this device.', done: lockOn, route: 'settings' },
+  ];
+}
+
+function renderHelp() {
+  const steps = helpQuickStartSteps();
+  const doneCount = steps.filter(s => s.done).length;
+  const pct = Math.round((doneCount / steps.length) * 100);
+  return `
+  <div class="page-head"><div><h1>Help &amp; Guide</h1><p>New here? Start with the checklist below, then explore anything you're curious about.</p></div></div>
+
+  <div class="help-flow-card">
+    <div class="help-flow-title"><i class="fa-solid fa-diagram-project"></i> How your money flows through the app</div>
+    <div class="help-flow-diagram">
+      <div class="help-flow-node"><div class="hfn-icon mint"><i class="fa-solid fa-arrow-down"></i></div><span>Income</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon blue"><i class="fa-solid fa-wallet"></i></div><span>Wallets</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon gold"><i class="fa-solid fa-sliders"></i></div><span>Budgets, Bills, Debts &amp; Goals</span></div>
+      <i class="fa-solid fa-arrow-right help-flow-arrow"></i>
+      <div class="help-flow-node"><div class="hfn-icon violet"><i class="fa-solid fa-chart-pie"></i></div><span>Reports &amp; Insights</span></div>
+    </div>
+    <p class="form-hint" style="margin:12px 0 0;">Money comes in, sits in a wallet, gets planned or spent, and every step of that shows up automatically in your charts and reports below. That's the whole idea.</p>
+  </div>
+
+  <div class="help-checklist-card">
+    <div class="help-checklist-top">
+      <div><div class="help-flow-title" style="margin-bottom:2px;"><i class="fa-solid fa-list-check"></i> Getting Started Checklist</div><span class="card-sub">${doneCount} of ${steps.length} done</span></div>
+      <div class="help-progress-ring" style="--pct:${pct}"><span>${pct}%</span></div>
+    </div>
+    <div class="help-checklist">
+      ${steps.map(s => `
+        <div class="help-check-step ${s.done ? 'done' : ''}" data-route="${s.route || ''}">
+          <div class="hcs-check">${s.done ? '<i class="fa-solid fa-check"></i>' : `<i class="${s.icon}"></i>`}</div>
+          <div class="hcs-text"><strong>${s.title}</strong><span>${s.desc}</span></div>
+          ${s.done ? '<span class="badge badge-mint" style="font-size:9.5px;">Done</span>' : (s.route ? `<button class="btn btn-secondary btn-sm hcs-go" data-route="${s.route}">Do it</button>` : '')}
+        </div>`).join('')}
+    </div>
+  </div>
+
+  <div class="help-jump-row">
+    ${HELP_SECTIONS.map((s, i) => `<button class="help-jump-chip" data-jump="${i}"><i class="${s.icon}" style="color:var(--${s.color});"></i> ${s.title}</button>`).join('')}
+  </div>
+
+  <div class="help-search-wrap"><i class="fa-solid fa-magnifying-glass"></i><input class="form-input" id="helpSearchInput" placeholder="Search the guide..."></div>
+
+  <div id="helpSections">
+    ${HELP_SECTIONS.map((s, i) => `
+      <div class="help-section" data-keywords="${escapeHtml((s.title + ' ' + s.subtitle + ' ' + s.keywords).toLowerCase())}" data-idx="${i}">
+        <div class="help-section-header" data-idx="${i}">
+          <div class="help-icon-badge ${s.color}"><i class="${s.icon}"></i></div>
+          <div class="help-title-wrap"><span class="help-title">${s.title}</span><span class="help-subtitle">${s.subtitle}</span></div>
+          <i class="fa-solid fa-chevron-down help-chevron"></i>
+        </div>
+        <div class="help-section-body">
+          <div class="help-section-inner">
+            ${s.preview ? `<div class="help-preview-wrap">${s.preview}</div>` : ''}
+            ${s.html}
+            ${s.route ? `<button class="btn btn-secondary btn-sm help-cta" data-route="${s.route}"><i class="fa-solid fa-arrow-right"></i> ${s.cta}</button>` : ''}
+          </div>
+        </div>
+      </div>`).join('')}
+  </div>
+  <div class="help-no-results" id="helpNoResults" hidden>No sections match your search.</div>
+  `;
+}
+
+function wireHelpPage() {
+  document.querySelectorAll('.help-section-header').forEach(header => {
+    header.addEventListener('click', () => {
+      header.closest('.help-section').classList.toggle('open');
+    });
+  });
+  document.querySelectorAll('.help-cta, .hcs-go').forEach(btn => {
+    btn.addEventListener('click', (e) => { e.stopPropagation(); navigate(btn.dataset.route); });
+  });
+  document.querySelectorAll('.help-jump-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const section = document.querySelector(`.help-section[data-idx="${chip.dataset.jump}"]`);
+      if (!section) return;
+      section.classList.add('open');
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  const searchInput = document.getElementById('helpSearchInput');
+  if (searchInput) searchInput.addEventListener('input', Utils.debounce(() => {
+    const q = searchInput.value.trim().toLowerCase();
+    let anyVisible = false;
+    document.querySelectorAll('.help-section').forEach(section => {
+      const match = !q || section.dataset.keywords.includes(q);
+      section.classList.toggle('filtered-out', !match);
+      if (match) { anyVisible = true; if (q) section.classList.add('open'); }
+    });
+    document.getElementById('helpNoResults').hidden = anyVisible;
+  }, 200));
+}
+
 function renderSettings() {
   const s = state.settings;
   return `
@@ -2108,7 +2446,7 @@ function saveAutomationRuleForm(existingId) {
 }
 
 function runAutomationRulesOnExisting() {
-  const txns = Txns.getTransactions();
+  const txns = Txns.getTransactions({}, { sort: false });
   let appliedCount = 0;
   txns.forEach(t => {
     const ruled = Automation.applyRules(t);
@@ -2330,21 +2668,21 @@ function handleAction(action, id, el) {
 
     // Transactions
     case 'export-tx-csv': Reports.exportTransactionsCSV(Txns.getTransactions(currentSubState.filters || {})); toast('CSV exported.', 'success'); break;
-    case 'export-tx-xlsx': Reports.exportTransactionsExcel(Txns.getTransactions(currentSubState.filters || {})); toast('Excel file exported.', 'success'); break;
+    case 'export-tx-xlsx': (async () => { await Reports.exportTransactionsExcel(Txns.getTransactions(currentSubState.filters || {})); toast('Excel file exported.', 'success'); })(); break;
     case 'edit-tx': { const t = Txns.getTransaction(id); openTransactionForm(t, t.type); break; }
-    case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); rerender(); }); break;
+    case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); refreshTransactionsView(); }); break;
     case 'save-tx': saveTxFromForm(id || null); break;
-    case 'clear-tx-filters': navigate('transactions', { filters: {} }); break;
+    case 'clear-tx-filters': applyTransactionFilters({}, { syncControls: true }); break;
     case 'toggle-flagged-filter': {
       const filters = { ...(currentSubState.filters || {}) };
       if (filters.flagged) delete filters.flagged; else filters.flagged = true;
-      navigate('transactions', { filters });
+      applyTransactionFilters(filters);
       break;
     }
     case 'filter-by-tag': {
       const filters = { ...(currentSubState.filters || {}) };
       if (el.dataset.tag) filters.tag = el.dataset.tag; else delete filters.tag;
-      navigate('transactions', { filters });
+      applyTransactionFilters(filters, { syncControls: true });
       break;
     }
     case 'save-transfer': saveTransferFromForm(); break;
@@ -2424,7 +2762,7 @@ function handleAction(action, id, el) {
     case 'generate-report': openReportModal(el.dataset.report); break;
     case 'report-print': Reports.printableHTML(window.__lastReport.report); break;
     case 'report-json': Reports.exportReportJSON(window.__lastReport.report); toast('Report exported as JSON.', 'success'); break;
-    case 'report-excel': exportReportExcel(window.__lastReport.report); toast('Report exported as Excel.', 'success'); break;
+    case 'report-excel': (async () => { await exportReportExcel(window.__lastReport.report); toast('Report exported as Excel.', 'success'); })(); break;
 
     // Settings misc
     case 'delete-category': confirmAction('Remove Category?', `Remove "${el.dataset.name}" from your category list?`, () => { Txns.deleteCategory(el.dataset.name); toast('Category removed.', 'success'); rerender(); }); break;
@@ -2458,7 +2796,8 @@ function handleAction(action, id, el) {
   }
 }
 
-function exportReportExcel(report) {
+async function exportReportExcel(report) {
+  await loadXLSX();
   const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.effectiveAllocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
@@ -2474,7 +2813,7 @@ function openExportMenu() {
       <button class="btn btn-secondary btn-block" id="exportModalCsv"><i class="fa-solid fa-file-csv"></i> Transactions (CSV)</button>
     </div>`, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`);
   document.getElementById('exportModalJson').addEventListener('click', () => { Settings.exportBackupJSON(); toast('Backup exported.', 'success'); });
-  document.getElementById('exportModalXlsx').addEventListener('click', () => { Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
+  document.getElementById('exportModalXlsx').addEventListener('click', async () => { await Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
   document.getElementById('exportModalCsv').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
 }
 
@@ -2517,6 +2856,7 @@ function wireRouteEvents(route) {
   else if (route === 'wallets') { wireWalletDragSort(); }
   else if (route === 'paycheck') { initPaycheckWizard(); }
   else if (route === 'settings') { wireSettingsTabs(); }
+  else if (route === 'help') { wireHelpPage(); }
 }
 
 function wireTransactionFilters() {
@@ -2532,7 +2872,7 @@ function wireTransactionFilters() {
     if (walletId) filters.walletId = walletId;
     if (currentSubState.filters?.flagged) filters.flagged = true;
     if (currentSubState.filters?.tag) filters.tag = currentSubState.filters.tag;
-    navigate('transactions', { filters });
+    applyTransactionFilters(filters);
   };
   document.getElementById('txSearchInput').addEventListener('input', Utils.debounce(apply, 300));
   document.getElementById('txTypeFilter').addEventListener('change', apply);
@@ -2657,7 +2997,7 @@ function wireSettingsPanel(key) {
       toast('Backup reminder updated.', 'success');
       rerenderDataPanel();
     });
-    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
+    document.getElementById('exportBackupXlsxBtn').addEventListener('click', async () => { await Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
     document.getElementById('exportTxCsvBtn').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
     document.getElementById('restoreEncryptedBtn').addEventListener('click', () => document.getElementById('restoreEncryptedInput').click());
     document.getElementById('restoreEncryptedInput').addEventListener('change', (e) => {
@@ -2775,6 +3115,7 @@ function paletteCommands() {
     { icon: 'fa-solid fa-chart-pie', label: 'Go to Analytics', group: 'Navigate', onSelect: () => navigate('analytics') },
     { icon: 'fa-solid fa-chart-line', label: 'Go to Reports', group: 'Navigate', onSelect: () => navigate('reports') },
     { icon: 'fa-solid fa-gear', label: 'Go to Settings', group: 'Navigate', onSelect: () => navigate('settings') },
+    { icon: 'fa-regular fa-circle-question', label: 'Go to Help & Guide', group: 'Navigate', onSelect: () => navigate('help') },
     { icon: 'fa-solid fa-plus', label: 'Add Transaction', group: 'Actions', onSelect: () => openTransactionForm() },
     { icon: 'fa-solid fa-right-left', label: 'Transfer Funds', group: 'Actions', onSelect: () => openTransferForm() },
     { icon: 'fa-solid fa-wallet', label: 'Create New Wallet', group: 'Actions', onSelect: () => openWalletForm() },
@@ -2834,10 +3175,11 @@ function highlightPaletteSelection() {
 /* ============================================================
    DRAG-TO-REORDER (SortableJS) — wallets grid
    ============================================================ */
-function wireWalletDragSort() {
-  if (typeof Sortable === 'undefined') return;
+async function wireWalletDragSort() {
+  await loadSortable();
   const grid = document.querySelector('.wallet-grid');
-  if (!grid) return;
+  if (!grid) return; // navigated away before Sortable finished loading
+  if (Sortable.get(grid)) return; // already initialized — e.g. an overlapping call resolved first
   Sortable.create(grid, {
     animation: 180,
     filter: '.add-wallet-card',
@@ -3177,15 +3519,7 @@ function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
   lockOnCancel = onCancel;
   lockMode = mode;
   pinBuffer = '';
-
-  // Only clear the pending PIN when STARTING a new PIN flow.
-  // Do NOT clear it when moving from:
-  //   setup       -> setup-confirm
-  //   change-new  -> change-confirm
-  if (mode === 'setup' || mode === 'change-new') {
-    pendingNewPin = '';
-  }
-
+  pendingNewPin = '';
   document.getElementById('lockGate').classList.add('open');
   document.body.classList.add('no-scroll');
   renderLockGate();
@@ -3195,7 +3529,6 @@ function hideLockGate() {
   document.getElementById('lockGate').classList.remove('open');
   document.body.classList.remove('no-scroll');
   pinBuffer = '';
-  pendingNewPin = '';
 }
 
 function lockGateCopy() {
@@ -3470,6 +3803,7 @@ function wireProfileCreateForm(isFirst) {
     Storage.setActiveProfileId(profile.id);
     hideProfileGate();
     startApp();
+    if (isFirst) setTimeout(() => toast('Welcome! Check out Help & Guide in the sidebar any time you want a walkthrough.', 'success'), 500);
   });
 }
 

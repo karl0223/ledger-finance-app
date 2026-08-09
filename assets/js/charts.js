@@ -171,3 +171,37 @@ export function destroyAllCharts() {
   activeCharts.forEach(c => c.destroy());
   activeCharts.clear();
 }
+
+/** Refreshes the theme-dependent chrome (grid lines, tick/legend label
+ *  color, tooltip border) of every currently active chart in place, using
+ *  Chart.js's own update() rather than destroying and recreating the
+ *  chart — for when only the color theme changed, not the underlying
+ *  data. Only touches charts that are actually on screen right now
+ *  (whatever's in activeCharts); anything not currently rendered was
+ *  already torn down by destroyAllCharts() on the last route change and
+ *  will simply pick up the new theme colors fresh the next time it's
+ *  created, same as before.
+ *
+ *  Most chart colors here (the brand accents — mint/blue/coral/amber/gold/
+ *  violet) are identical in both themes (see variables.css), so the only
+ *  things that actually need refreshing are the structural chrome above,
+ *  plus the "Projected" forecast dataset specifically, since
+ *  renderAreaWithForecast() is the one place in this module that colors a
+ *  dataset from a theme-variant token (--text-low) instead of a fixed
+ *  brand accent. */
+export function updateChartsTheme() {
+  if (activeCharts.size === 0) return;
+  const t = themeColors();
+  activeCharts.forEach(chart => {
+    const o = chart.options;
+    if (o.plugins?.legend?.labels) o.plugins.legend.labels.color = t.text;
+    if (o.plugins?.tooltip) o.plugins.tooltip.borderColor = t.grid;
+    if (o.scales?.x?.ticks) o.scales.x.ticks.color = t.text;
+    if (o.scales?.y?.ticks) o.scales.y.ticks.color = t.text;
+    if (o.scales?.y?.grid) o.scales.y.grid.color = t.grid;
+    chart.data.datasets.forEach(d => {
+      if (d.label === 'Projected') d.borderColor = t.textLow;
+    });
+    chart.update('none'); // 'none' = apply immediately, skip the transition animation
+  });
+}

@@ -7,6 +7,7 @@ import { getWallets } from './walletEngine.js';
 import { expenseByCategory, incomeBySource, incomeVsExpenseByMonth, tagBreakdown } from './analytics.js';
 import { allBudgetSummaries } from './budgetEngine.js';
 import { getGoals, goalSummary } from './goalEngine.js';
+import { loadXLSX } from './vendorLoader.js';
 
 export function generateMonthlyReport(monthKeyStr) {
   const s = getState();
@@ -64,7 +65,8 @@ export function exportTransactionsCSV(transactions) {
   download('transactions.csv', csv, 'text/csv');
 }
 
-export function exportTransactionsExcel(transactions) {
+export async function exportTransactionsExcel(transactions) {
+  await loadXLSX();
   const s = getState();
   const walletName = (id) => s.wallets.find(w => w.id === id)?.name || '—';
   const rows = transactions.map(t => ({
@@ -78,7 +80,8 @@ export function exportTransactionsExcel(transactions) {
   XLSX.writeFile(wb, 'transactions.xlsx');
 }
 
-export function exportFullBackupExcel() {
+export async function exportFullBackupExcel() {
+  await loadXLSX();
   const s = getState();
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(s.wallets), 'Wallets');
@@ -89,7 +92,8 @@ export function exportFullBackupExcel() {
   XLSX.writeFile(wb, 'finance-backup.xlsx');
 }
 
-export function importExcelFile(file) {
+export async function importExcelFile(file) {
+  await loadXLSX();
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {

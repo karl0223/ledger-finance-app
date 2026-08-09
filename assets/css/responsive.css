@@ -38,6 +38,7 @@
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0;
     transform: translateX(-100%);
+    transition: transform var(--dur-med) var(--ease);
     box-shadow: var(--shadow-lg);
     max-width: 85vw;
   }
@@ -53,6 +54,29 @@
   .grid-2-1, .grid-1-2 { grid-template-columns: minmax(0, 1fr); }
   .form-row { grid-template-columns: minmax(0, 1fr); }
   .page-content { padding: 22px 20px 60px; }
+}
+
+/* ---------------- Rendering cost: lighter blur on mobile ----------------
+   backdrop-filter/filter blur is one of the most expensive effects a phone
+   GPU can be asked to do, especially when it has to keep re-sampling
+   scrolling content underneath it (the sticky .topbar) or when several
+   blurred panels animate in together on a route change (.card). The base
+   backgrounds behind these are already ~62-72% opaque, so a smaller blur
+   radius keeps the frosted-glass look while meaningfully cutting
+   compositing cost; nothing is fully disabled, per "don't blindly remove
+   every blur". */
+@media (max-width: 980px) {
+  .card {
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+  }
+  .topbar {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .wallet-card::after {
+    filter: blur(6px);
+  }
 }
 
 /* ---------------- Large phone / small tablet / landscape phone ---------------- */
