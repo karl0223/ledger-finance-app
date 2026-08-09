@@ -789,6 +789,17 @@ function saveWalletFromForm(id) {
 /* ============================================================
    TRANSACTIONS
    ============================================================ */
+function txTableBodyHtml(list) {
+  return list.length ? list.map(txTableRow).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-regular fa-file-lines"></i>No transactions match your filters.</div></td></tr>`;
+}
+
+function txFilterPillsHtml(f) {
+  return `
+    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
+    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
+    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}`;
+}
+
 function renderTransactions() {
   const f = currentSubState.filters || {};
   const list = Txns.getTransactions(f);
@@ -815,15 +826,13 @@ function renderTransactions() {
       <option value="">All Wallets</option>
       ${Wallets.getWallets().map(w => `<option value="${w.id}" ${f.walletId===w.id?'selected':''}>${w.name}</option>`).join('')}
     </select>
-    ${(f.query||f.type||f.category||f.walletId||f.flagged||f.tag) ? `<button class="filter-pill" data-action="clear-tx-filters"><i class="fa-solid fa-xmark"></i> Clear</button>` : ''}
-    <button class="filter-pill ${f.flagged ? 'active' : ''}" data-action="toggle-flagged-filter"><i class="fa-solid fa-flag"></i> Needs Review</button>
-    ${f.tag ? `<button class="filter-pill active" data-action="filter-by-tag" data-tag="">#${escapeHtml(f.tag)} <i class="fa-solid fa-xmark"></i></button>` : ''}
+    <div id="txFilterPills" style="display:contents;">${txFilterPillsHtml(f)}</div>
   </div>
   <div class="table-wrap">
     <table class="data-table">
       <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Wallet</th><th>Type</th><th>Payment</th><th style="text-align:right;">Amount</th><th></th></tr></thead>
       <tbody>
-        ${list.length ? list.map(txTableRow).join('') : `<tr><td colspan="8"><div class="table-empty"><i class="fa-regular fa-file-lines"></i>No transactions match your filters.</div></td></tr>`}
+        ${txTableBodyHtml(list)}
       </tbody>
     </table>
   </div>`;
@@ -855,6 +864,61 @@ function txTableRow(t) {
 }
 function badgeClassForType(type) {
   return { income: 'badge-mint', expense: 'badge-coral', transfer: 'badge-blue', adjustment: 'badge-amber', refund: 'badge-violet' }[type] || 'badge-neutral';
+}
+
+/** Filter changes on the Transactions page (search typing, dropdown
+ *  changes, clear, flagged toggle, tag filter) patch only what actually
+ *  needs to change instead of rebuilding the whole page — see the
+ *  surrounding comment block for why (this is what stops the search box
+ *  losing focus/cursor position while the user is still typing).
+ *  syncControls should be passed when the filter change didn't originate
+ *  from the search input or the three selects themselves (e.g. "Clear
+ *  filters", or a tag-chip click) — those need their displayed value reset
+ *  to match; a change that DID originate from the user directly typing/
+ *  selecting doesn't, since the control the user just touched already
+ *  shows the right thing. */
+function applyTransactionFilters(filters, { syncControls = false } = {}) {
+  currentSubState = { filters };
+  if (currentRoute !== 'transactions') { navigate('transactions', { filters }); return; }
+
+  const list = Txns.getTransactions(filters);
+  const countEl = document.querySelector('.page-head p');
+  if (countEl) countEl.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found`;
+  const pillsEl = document.getElementById('txFilterPills');
+  if (pillsEl) pillsEl.innerHTML = txFilterPillsHtml(filters);
+  const tbody = document.querySelector('.data-table tbody');
+  if (tbody) tbody.innerHTML = txTableBodyHtml(list);
+
+  if (syncControls) {
+    const searchEl = document.getElementById('txSearchInput'); if (searchEl) searchEl.value = filters.query || '';
+    const typeEl = document.getElementById('txTypeFilter'); if (typeEl) typeEl.value = filters.type || '';
+    const catEl = document.getElementById('txCategoryFilter'); if (catEl) catEl.value = filters.category || '';
+    const walletEl = document.getElementById('txWalletFilter'); if (walletEl) walletEl.value = filters.walletId || '';
+  }
+}
+
+/** Refreshes just the Transactions page's table + count (plus the
+ *  persistent topbar's net worth figure, since an edit/delete can change
+ *  wallet balances) after a transaction is created, edited, or deleted
+ *  while that page is the one currently on screen — nothing else visible
+ *  needs to change, since no wallet balances, budgets, or stat cards live
+ *  on this page itself. Re-derives the list from the exact same
+ *  Txns.getTransactions(currentSubState.filters) call the full page render
+ *  would use, so an edit that changes a transaction's category/date/etc.
+ *  still correctly makes it appear, disappear, or move within the current
+ *  filtered/sorted view — this is not a naive "patch the one row in
+ *  place" that could go stale. Every other route keeps calling the
+ *  existing rerender(), unchanged — this only ever fires when the
+ *  Transactions page itself is what's on screen. */
+function refreshTransactionsView() {
+  if (currentRoute !== 'transactions') { rerender(); return; }
+  const filters = currentSubState.filters || {};
+  const list = Txns.getTransactions(filters);
+  const countEl = document.querySelector('.page-head p');
+  if (countEl) countEl.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found`;
+  const tbody = document.querySelector('.data-table tbody');
+  if (tbody) tbody.innerHTML = txTableBodyHtml(list);
+  updateTopbarNetWorth(); // a create/edit/delete can change wallet balances, and net worth lives in the persistent topbar, visible on every route
 }
 
 function transactionFormHtml(t = null, presetType = 'expense') {
@@ -1027,7 +1091,7 @@ function saveTxFromForm(id) {
     toast(ruled.appliedRuleNames.length ? `Transaction added. Rule applied: ${ruled.appliedRuleNames.join(', ')}.` : 'Transaction added.', 'success');
   }
   closeModal();
-  rerender();
+  refreshTransactionsView();
 }
 
 /* ============================================================
@@ -2335,19 +2399,19 @@ function handleAction(action, id, el) {
     case 'export-tx-csv': Reports.exportTransactionsCSV(Txns.getTransactions(currentSubState.filters || {})); toast('CSV exported.', 'success'); break;
     case 'export-tx-xlsx': (async () => { await Reports.exportTransactionsExcel(Txns.getTransactions(currentSubState.filters || {})); toast('Excel file exported.', 'success'); })(); break;
     case 'edit-tx': { const t = Txns.getTransaction(id); openTransactionForm(t, t.type); break; }
-    case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); rerender(); }); break;
+    case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); refreshTransactionsView(); }); break;
     case 'save-tx': saveTxFromForm(id || null); break;
-    case 'clear-tx-filters': navigate('transactions', { filters: {} }); break;
+    case 'clear-tx-filters': applyTransactionFilters({}, { syncControls: true }); break;
     case 'toggle-flagged-filter': {
       const filters = { ...(currentSubState.filters || {}) };
       if (filters.flagged) delete filters.flagged; else filters.flagged = true;
-      navigate('transactions', { filters });
+      applyTransactionFilters(filters);
       break;
     }
     case 'filter-by-tag': {
       const filters = { ...(currentSubState.filters || {}) };
       if (el.dataset.tag) filters.tag = el.dataset.tag; else delete filters.tag;
-      navigate('transactions', { filters });
+      applyTransactionFilters(filters, { syncControls: true });
       break;
     }
     case 'save-transfer': saveTransferFromForm(); break;
@@ -2536,7 +2600,7 @@ function wireTransactionFilters() {
     if (walletId) filters.walletId = walletId;
     if (currentSubState.filters?.flagged) filters.flagged = true;
     if (currentSubState.filters?.tag) filters.tag = currentSubState.filters.tag;
-    navigate('transactions', { filters });
+    applyTransactionFilters(filters);
   };
   document.getElementById('txSearchInput').addEventListener('input', Utils.debounce(apply, 300));
   document.getElementById('txTypeFilter').addEventListener('change', apply);
