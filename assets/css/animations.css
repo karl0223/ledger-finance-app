@@ -39,3 +39,25 @@
 
 .spin { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Respect the user's OS-level motion preference. Applies globally rather
+   than per-component so it also covers the app-wide color/shadow
+   transition that a theme switch triggers via CSS custom properties (see
+   variables.css [data-theme="light"]), not just the animations declared in
+   this file. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* Ongoing "work is happening" indicators are exempt from the iteration
+     cap above — freezing them after one instant frame would look like the
+     app had stalled, not like motion had been reduced. They still lose
+     their normal speed (slowed down here) but keep signaling progress. */
+  .spin, .skeleton {
+    animation-duration: 1.4s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
