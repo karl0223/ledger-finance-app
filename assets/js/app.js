@@ -216,7 +216,7 @@ function wireTopbar() {
     const newTheme = state.settings.theme === 'dark' ? 'light' : 'dark';
     Settings.updateSettings({ theme: newTheme });
     document.getElementById('themeToggleBtn').innerHTML = newTheme === 'dark' ? '<i class="fa-solid fa-sun"></i>' : '<i class="fa-solid fa-moon"></i>';
-    rerender();
+    Charts.updateChartsTheme();
   });
   document.getElementById('notifBtn').addEventListener('click', toggleNotifDrawer);
   document.getElementById('avatarBtn').addEventListener('click', (e) => {
