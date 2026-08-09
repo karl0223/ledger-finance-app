@@ -15,6 +15,7 @@ import * as Reports from './reportEngine.js';
 import * as Settings from './settings.js';
 import * as Lock from './lockEngine.js';
 import * as Automation from './automationEngine.js';
+import { loadXLSX, loadSortable } from './vendorLoader.js';
 
 const { formatMoney, formatCompact, formatDate, escapeHtml, uid, todayISO, nowTime, relativeTime, daysUntil,
   WALLET_COLORS, WALLET_ICONS, PAYMENT_METHODS, categoryMeta, initials, download, monthKey, monthLabel, addMonths } = Utils;
@@ -2110,7 +2111,7 @@ function saveAutomationRuleForm(existingId) {
 }
 
 function runAutomationRulesOnExisting() {
-  const txns = Txns.getTransactions();
+  const txns = Txns.getTransactions({}, { sort: false });
   let appliedCount = 0;
   txns.forEach(t => {
     const ruled = Automation.applyRules(t);
@@ -2332,7 +2333,7 @@ function handleAction(action, id, el) {
 
     // Transactions
     case 'export-tx-csv': Reports.exportTransactionsCSV(Txns.getTransactions(currentSubState.filters || {})); toast('CSV exported.', 'success'); break;
-    case 'export-tx-xlsx': Reports.exportTransactionsExcel(Txns.getTransactions(currentSubState.filters || {})); toast('Excel file exported.', 'success'); break;
+    case 'export-tx-xlsx': (async () => { await Reports.exportTransactionsExcel(Txns.getTransactions(currentSubState.filters || {})); toast('Excel file exported.', 'success'); })(); break;
     case 'edit-tx': { const t = Txns.getTransaction(id); openTransactionForm(t, t.type); break; }
     case 'delete-tx': confirmAction('Delete Transaction?', 'This action cannot be undone and will reverse its effect on wallet balances.', () => { Txns.deleteTransaction(id); toast('Transaction deleted.', 'success'); rerender(); }); break;
     case 'save-tx': saveTxFromForm(id || null); break;
@@ -2426,7 +2427,7 @@ function handleAction(action, id, el) {
     case 'generate-report': openReportModal(el.dataset.report); break;
     case 'report-print': Reports.printableHTML(window.__lastReport.report); break;
     case 'report-json': Reports.exportReportJSON(window.__lastReport.report); toast('Report exported as JSON.', 'success'); break;
-    case 'report-excel': exportReportExcel(window.__lastReport.report); toast('Report exported as Excel.', 'success'); break;
+    case 'report-excel': (async () => { await exportReportExcel(window.__lastReport.report); toast('Report exported as Excel.', 'success'); })(); break;
 
     // Settings misc
     case 'delete-category': confirmAction('Remove Category?', `Remove "${el.dataset.name}" from your category list?`, () => { Txns.deleteCategory(el.dataset.name); toast('Category removed.', 'success'); rerender(); }); break;
@@ -2460,7 +2461,8 @@ function handleAction(action, id, el) {
   }
 }
 
-function exportReportExcel(report) {
+async function exportReportExcel(report) {
+  await loadXLSX();
   const rows = report.transactions || report.wallets || report.categories || report.sources || report.budgets?.map(b=>({Name:b.budget.name,Allocated:b.effectiveAllocated,Spent:b.spent,Remaining:b.remaining})) || report.goals?.map(g=>({Name:g.goal.name,Target:g.goal.target,Current:g.goal.current,Progress:g.progress})) || [];
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
@@ -2476,7 +2478,7 @@ function openExportMenu() {
       <button class="btn btn-secondary btn-block" id="exportModalCsv"><i class="fa-solid fa-file-csv"></i> Transactions (CSV)</button>
     </div>`, `<button class="btn btn-ghost" data-action="close-modal">Close</button>`);
   document.getElementById('exportModalJson').addEventListener('click', () => { Settings.exportBackupJSON(); toast('Backup exported.', 'success'); });
-  document.getElementById('exportModalXlsx').addEventListener('click', () => { Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
+  document.getElementById('exportModalXlsx').addEventListener('click', async () => { await Reports.exportFullBackupExcel(); toast('Backup exported.', 'success'); });
   document.getElementById('exportModalCsv').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
 }
 
@@ -2659,7 +2661,7 @@ function wireSettingsPanel(key) {
       toast('Backup reminder updated.', 'success');
       rerenderDataPanel();
     });
-    document.getElementById('exportBackupXlsxBtn').addEventListener('click', () => { Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
+    document.getElementById('exportBackupXlsxBtn').addEventListener('click', async () => { await Reports.exportFullBackupExcel(); Settings.recordBackupTimestamp(); toast('Backup exported.', 'success'); rerenderDataPanel(); });
     document.getElementById('exportTxCsvBtn').addEventListener('click', () => { Reports.exportTransactionsCSV(Txns.getTransactions()); toast('CSV exported.', 'success'); });
     document.getElementById('restoreEncryptedBtn').addEventListener('click', () => document.getElementById('restoreEncryptedInput').click());
     document.getElementById('restoreEncryptedInput').addEventListener('change', (e) => {
@@ -2836,10 +2838,11 @@ function highlightPaletteSelection() {
 /* ============================================================
    DRAG-TO-REORDER (SortableJS) — wallets grid
    ============================================================ */
-function wireWalletDragSort() {
-  if (typeof Sortable === 'undefined') return;
+async function wireWalletDragSort() {
+  await loadSortable();
   const grid = document.querySelector('.wallet-grid');
-  if (!grid) return;
+  if (!grid) return; // navigated away before Sortable finished loading
+  if (Sortable.get(grid)) return; // already initialized — e.g. an overlapping call resolved first
   Sortable.create(grid, {
     animation: 180,
     filter: '.add-wallet-card',

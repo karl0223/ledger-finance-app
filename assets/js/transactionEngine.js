@@ -5,7 +5,7 @@ import { getState, persist } from './storage.js';
 import { uid, round2, todayISO, nowTime } from './utilities.js';
 import { adjustWalletBalance } from './walletEngine.js';
 
-export function getTransactions(filters = {}) {
+export function getTransactions(filters = {}, { sort = true } = {}) {
   let list = [...getState().transactions];
   if (filters.walletId) list = list.filter(t => t.walletId === filters.walletId || t.toWalletId === filters.walletId);
   if (filters.type) list = list.filter(t => t.type === filters.type);
@@ -24,7 +24,15 @@ export function getTransactions(filters = {}) {
       (t.tags || []).some(tag => tag.toLowerCase().includes(q))
     );
   }
-  list.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time) || b.createdAt.localeCompare(a.createdAt));
+  // Sorting is skipped only when a caller explicitly says it doesn't care
+  // about order (see runAutomationRulesOnExisting() in app.js, a bulk
+  // mutation pass where the iteration order has no effect on the result).
+  // Every other caller keeps the exact same sorted output as before —
+  // same comparator, unchanged. (A plain-string-comparison rewrite of this
+  // comparator was tried and benchmarked; it measured slower than
+  // localeCompare in this JS engine, so it was not kept — see Phase 4
+  // report for the numbers.)
+  if (sort) list.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time) || b.createdAt.localeCompare(a.createdAt));
   return list;
 }
 
