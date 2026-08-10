@@ -619,24 +619,25 @@ function buildNetWorthForecastChartData(historicalPoints, forecast) {
 }
 
 function renderDashboardCharts() {
+  const t = Charts.getThemeColors();
   const nwt = Analytics.netWorthTimeline(30);
   const forecast = dashboardCtx.forecast;
   const nw = buildNetWorthForecastChartData(nwt, forecast);
-  Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
+  Charts.renderAreaWithForecast('chartNetWorthTrend', nw.labels, nw.actualData, nw.projectedData, t.gold, t);
 
   const cf = Analytics.cashFlow(6);
   Charts.renderLine('chartCashFlow', cf.map(m => m.label), [
-    { label: 'Income', data: cf.map(m => m.income), borderColor: getCss('--mint'), backgroundColor: 'transparent' },
-    { label: 'Expense', data: cf.map(m => m.expense), borderColor: getCss('--coral'), backgroundColor: 'transparent' },
-  ]);
+    { label: 'Income', data: cf.map(m => m.income), borderColor: t.mint, backgroundColor: 'transparent' },
+    { label: 'Expense', data: cf.map(m => m.expense), borderColor: t.coral, backgroundColor: 'transparent' },
+  ], { theme: t });
 
   const exp = Analytics.expenseByCategory({ from: monthKey(todayISO()) + '-01', to: monthKey(todayISO()) + '-31' });
   const top = exp.slice(0, 6);
-  Charts.renderDonut('chartExpenseDonut', top.map(c => c.category), top.map(c => c.amount), top.map((c, i) => Charts.PALETTE[i % Charts.PALETTE.length]));
+  Charts.renderDonut('chartExpenseDonut', top.map(c => c.category), top.map(c => c.amount), top.map((c, i) => Charts.PALETTE[i % Charts.PALETTE.length]), t);
   document.getElementById('expenseDonutLegend').innerHTML = top.length ? top.map((c, i) => legendItem(Charts.PALETTE[i % Charts.PALETTE.length], c.category, formatMoney(c.amount))).join('') : '<span class="text-low" style="font-size:12px;">No expenses this month yet.</span>';
 
   const dist = Analytics.walletDistribution();
-  Charts.renderDonut('chartWalletDonut', dist.map(w => w.name), dist.map(w => Math.max(0, w.balance)), dist.map(w => w.color));
+  Charts.renderDonut('chartWalletDonut', dist.map(w => w.name), dist.map(w => Math.max(0, w.balance)), dist.map(w => w.color), t);
   document.getElementById('walletDonutLegend').innerHTML = dist.length ? dist.map(w => legendItem(w.color, w.name, formatMoney(w.balance))).join('') : '';
 }
 function legendItem(color, label, value) {
@@ -1811,42 +1812,43 @@ function renderAnalytics() {
   </div>`;
 }
 function renderAnalyticsCharts() {
+  const t = Charts.getThemeColors();
   const nwt = Analytics.netWorthTimeline(60);
   const nwForecast = Analytics.forecastNetWorth(6, 3);
   const nw = buildNetWorthForecastChartData(nwt, nwForecast);
-  Charts.renderAreaWithForecast('anChartNetWorth', nw.labels, nw.actualData, nw.projectedData, getCss('--gold'));
+  Charts.renderAreaWithForecast('anChartNetWorth', nw.labels, nw.actualData, nw.projectedData, t.gold, t);
 
   const ie = Analytics.incomeVsExpenseByMonth(6);
   Charts.renderBar('anChartIncomeExpense', ie.map(m => m.label), [
-    { label: 'Income', data: ie.map(m => m.income), backgroundColor: getCss('--mint') },
-    { label: 'Expense', data: ie.map(m => m.expense), backgroundColor: getCss('--coral') },
-  ]);
+    { label: 'Income', data: ie.map(m => m.income), backgroundColor: t.mint },
+    { label: 'Expense', data: ie.map(m => m.expense), backgroundColor: t.coral },
+  ], { theme: t });
   const cf = Analytics.cashFlow(6);
-  Charts.renderArea('anChartCashFlow', cf.map(m => m.label), { label: 'Cumulative', data: cf.map(m => m.cumulative) }, getCss('--gold'));
+  Charts.renderArea('anChartCashFlow', cf.map(m => m.label), { label: 'Cumulative', data: cf.map(m => m.cumulative) }, t.gold, t);
 
   const exp = Analytics.expenseByCategory();
   const topExp = exp.slice(0, 7);
-  Charts.renderDonut('anChartExpenseCat', topExp.map(c => c.category), topExp.map(c => c.amount), topExp.map((c,i)=>Charts.PALETTE[i%Charts.PALETTE.length]));
+  Charts.renderDonut('anChartExpenseCat', topExp.map(c => c.category), topExp.map(c => c.amount), topExp.map((c,i)=>Charts.PALETTE[i%Charts.PALETTE.length]), t);
   document.getElementById('anExpenseCatLegend').innerHTML = topExp.map((c,i)=>legendItem(Charts.PALETTE[i%Charts.PALETTE.length], c.category, formatMoney(c.amount))).join('') || '<span class="text-low" style="font-size:12px;">No expense data.</span>';
 
   const inc = Analytics.incomeBySource();
-  Charts.renderDonut('anChartIncomeSrc', inc.map(c=>c.category), inc.map(c=>c.amount), inc.map((c,i)=>Charts.PALETTE[i%Charts.PALETTE.length]));
+  Charts.renderDonut('anChartIncomeSrc', inc.map(c=>c.category), inc.map(c=>c.amount), inc.map((c,i)=>Charts.PALETTE[i%Charts.PALETTE.length]), t);
   document.getElementById('anIncomeSrcLegend').innerHTML = inc.map((c,i)=>legendItem(Charts.PALETTE[i%Charts.PALETTE.length], c.category, formatMoney(c.amount))).join('') || '<span class="text-low" style="font-size:12px;">No income data.</span>';
 
   const trend = Analytics.monthlySpendingTrend(6);
-  Charts.renderBar('anChartSpendTrend', trend.map(t=>t.label), [{ label: 'Spending', data: trend.map(t=>t.amount), backgroundColor: getCss('--blue') }]);
+  Charts.renderBar('anChartSpendTrend', trend.map(t2=>t2.label), [{ label: 'Spending', data: trend.map(t2=>t2.amount), backgroundColor: t.blue }], { theme: t });
 
   const sg = Analytics.savingsGrowth(6);
-  Charts.renderArea('anChartSavingsGrowth', sg.map(s=>s.label), { label: 'Savings Contributions', data: sg.map(s=>s.amount) }, getCss('--mint'));
+  Charts.renderArea('anChartSavingsGrowth', sg.map(s=>s.label), { label: 'Savings Contributions', data: sg.map(s=>s.amount) }, t.mint, t);
 
   const util = Analytics.budgetUtilization();
   Charts.renderBar('anChartBudgetUtil', util.map(u=>u.name), [
-    { label: 'Allocated', data: util.map(u=>u.allocated), backgroundColor: getCss('--border-strong') },
-    { label: 'Spent', data: util.map(u=>u.spent), backgroundColor: util.map(u=>u.over?getCss('--coral'):getCss('--mint')) },
-  ]);
+    { label: 'Allocated', data: util.map(u=>u.allocated), backgroundColor: t.borderStrong },
+    { label: 'Spent', data: util.map(u=>u.spent), backgroundColor: util.map(u=>u.over?t.coral:t.mint) },
+  ], { theme: t });
 
   const dist = Analytics.walletDistribution();
-  Charts.renderDonut('anChartWalletDist', dist.map(w=>w.name), dist.map(w=>Math.max(0,w.balance)), dist.map(w=>w.color));
+  Charts.renderDonut('anChartWalletDist', dist.map(w=>w.name), dist.map(w=>Math.max(0,w.balance)), dist.map(w=>w.color), t);
   document.getElementById('anWalletDistLegend').innerHTML = dist.map(w=>legendItem(w.color, w.name, formatMoney(w.balance) + ` (${w.pct}%)`)).join('');
 }
 
@@ -3519,7 +3521,15 @@ function showLockGate(onSuccess, mode = 'unlock', onCancel = null) {
   lockOnCancel = onCancel;
   lockMode = mode;
   pinBuffer = '';
-  pendingNewPin = '';
+
+  // Only clear the pending PIN when STARTING a new PIN flow.
+  // Do NOT clear it when moving from:
+  //   setup       -> setup-confirm
+  //   change-new  -> change-confirm
+  if (mode === 'setup' || mode === 'change-new') {
+    pendingNewPin = '';
+  }
+
   document.getElementById('lockGate').classList.add('open');
   document.body.classList.add('no-scroll');
   renderLockGate();
@@ -3529,6 +3539,7 @@ function hideLockGate() {
   document.getElementById('lockGate').classList.remove('open');
   document.body.classList.remove('no-scroll');
   pinBuffer = '';
+  pendingNewPin = '';
 }
 
 function lockGateCopy() {
