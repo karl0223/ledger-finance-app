@@ -11,6 +11,7 @@ function themeColors() {
     text: cs.getPropertyValue('--text-mid').trim() || '#9aa7b6',
     textLow: cs.getPropertyValue('--text-low').trim() || '#8b96a3',
     grid: cs.getPropertyValue('--border-subtle').trim() || 'rgba(255,255,255,0.06)',
+    borderStrong: cs.getPropertyValue('--border-strong').trim() || 'rgba(255,255,255,0.16)',
     mint: cs.getPropertyValue('--mint').trim() || '#5fe3a8',
     blue: cs.getPropertyValue('--blue').trim() || '#6f93ff',
     coral: cs.getPropertyValue('--coral').trim() || '#ff6f6f',
@@ -19,6 +20,17 @@ function themeColors() {
     violet: cs.getPropertyValue('--violet').trim() || '#b18aff',
   };
 }
+
+/** Public entry point for themeColors() — lets a caller that's about to
+ *  create several charts in a row (renderDashboardCharts(),
+ *  renderAnalyticsCharts()) read the current theme palette ONCE and pass
+ *  it into each render*() call, instead of every single chart
+ *  independently forcing its own getComputedStyle() call. On the
+ *  Analytics page specifically (10 charts) this was ~20+ redundant style
+ *  reads on a single visit — same values every time within one render
+ *  pass, since nothing here changes mid-render. Optional: every render*()
+ *  function below still works exactly as before if called without one. */
+export function getThemeColors() { return themeColors(); }
 
 export const PALETTE = ['#5fe3a8', '#6f93ff', '#ff6f6f', '#f2b25c', '#e7c581', '#b18aff', '#4dd0e1', '#f06fb0', '#8bc34a', '#ff9e5e'];
 
@@ -43,12 +55,12 @@ function ensureChartReady() {
   return true;
 }
 
-export function renderDonut(canvasId, labels, data, colors = PALETTE) {
+export function renderDonut(canvasId, labels, data, colors = PALETTE, theme = null) {
   if (!ensureChartReady()) return null;
   destroy(canvasId);
   const ctx = document.getElementById(canvasId);
   if (!ctx) return;
-  const t = themeColors();
+  const t = theme || themeColors();
   const chart = new Chart(ctx, {
     type: 'doughnut',
     data: { labels, datasets: [{ data, backgroundColor: colors, borderColor: 'transparent', borderWidth: 0, hoverOffset: 6 }] },
@@ -62,7 +74,7 @@ export function renderDonut(canvasId, labels, data, colors = PALETTE) {
         },
       },
       maintainAspectRatio: false,
-      animation: { duration: 500 },
+      animation: { duration: 300 },
     },
   });
   activeCharts.set(canvasId, chart);
@@ -74,7 +86,8 @@ export function renderBar(canvasId, labels, datasets, opts = {}) {
   destroy(canvasId);
   const ctx = document.getElementById(canvasId);
   if (!ctx) return;
-  const t = themeColors();
+  const { theme, ...restOpts } = opts;
+  const t = theme || themeColors();
   const chart = new Chart(ctx, {
     type: 'bar',
     data: { labels, datasets: datasets.map((d, i) => ({ borderRadius: 6, barPercentage: 0.6, categoryPercentage: 0.7, ...d })) },
@@ -91,8 +104,8 @@ export function renderBar(canvasId, labels, datasets, opts = {}) {
         x: { grid: { display: false }, ticks: { color: t.text } },
         y: { grid: { color: t.grid }, ticks: { color: t.text, callback: (v) => formatCompact(v) }, beginAtZero: true },
       },
-      animation: { duration: 500 },
-      ...opts,
+      animation: { duration: 300 },
+      ...restOpts,
     },
   });
   activeCharts.set(canvasId, chart);
@@ -104,7 +117,8 @@ export function renderLine(canvasId, labels, datasets, opts = {}) {
   destroy(canvasId);
   const ctx = document.getElementById(canvasId);
   if (!ctx) return;
-  const t = themeColors();
+  const { theme, ...restOpts } = opts;
+  const t = theme || themeColors();
   const chart = new Chart(ctx, {
     type: 'line',
     data: {
@@ -127,21 +141,21 @@ export function renderLine(canvasId, labels, datasets, opts = {}) {
         x: { grid: { display: false }, ticks: { color: t.text } },
         y: { grid: { color: t.grid }, ticks: { color: t.text, callback: (v) => formatCompact(v) } },
       },
-      animation: { duration: 500 },
-      ...opts,
+      animation: { duration: 300 },
+      ...restOpts,
     },
   });
   activeCharts.set(canvasId, chart);
   return chart;
 }
 
-export function renderArea(canvasId, labels, dataset, color) {
-  const t = themeColors();
+export function renderArea(canvasId, labels, dataset, color, theme = null) {
+  const t = theme || themeColors();
   const c = color || t.mint;
   return renderLine(canvasId, labels, [{
     label: dataset.label || 'Value', data: dataset.data,
     borderColor: c, backgroundColor: hexToRgba(c, 0.14), area: true,
-  }]);
+  }], { theme: t });
 }
 
 /**
@@ -151,13 +165,13 @@ export function renderArea(canvasId, labels, dataset, color) {
  * dataset has no value at that position) — see forecastNetWorth() and its
  * caller in app.js for how that padding is built.
  */
-export function renderAreaWithForecast(canvasId, labels, actualData, projectedData, color) {
-  const t = themeColors();
+export function renderAreaWithForecast(canvasId, labels, actualData, projectedData, color, theme = null) {
+  const t = theme || themeColors();
   const c = color || t.mint;
   return renderLine(canvasId, labels, [
     { label: 'Net Worth', data: actualData, borderColor: c, backgroundColor: hexToRgba(c, 0.14), area: true },
     { label: 'Projected', data: projectedData, borderColor: t.textLow || 'rgba(160,170,180,0.7)', backgroundColor: 'transparent', borderDash: [6, 4], area: false, pointRadius: 0 },
-  ]);
+  ], { theme: t });
 }
 
 function hexToRgba(hex, alpha) {

@@ -8,7 +8,7 @@
 // the new files actually get fetched instead of serving stale ones forever.
 // ==========================================================================
 
-const CACHE_NAME = 'ledger-shell-v2';
+const CACHE_NAME = 'ledger-shell-v3';
 const RUNTIME_CACHE = 'ledger-runtime-v1';
 
 const APP_SHELL = [
