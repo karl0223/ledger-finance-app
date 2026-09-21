@@ -51,6 +51,19 @@ export function updateWallet(id, patch) {
 
 export function deleteWallet(id) {
   const s = getState();
+  // Reverse transfer balance effects on surviving wallets
+  s.transactions.forEach(t => {
+    if (t.type === 'transfer') {
+      if (t.walletId === id && t.toWalletId) {
+        const dest = s.wallets.find(w => w.id === t.toWalletId && w.id !== id);
+        if (dest) dest.balance = round2(dest.balance - t.amount);
+      } else if (t.toWalletId === id && t.walletId) {
+        const src = s.wallets.find(w => w.id === t.walletId && w.id !== id);
+        if (src) src.balance = round2(src.balance + t.amount);
+      }
+    }
+  });
+
   s.wallets = s.wallets.filter(w => w.id !== id);
   s.transactions = s.transactions.filter(t => t.walletId !== id && t.toWalletId !== id);
   s.goals.forEach(g => { if (g.walletId === id) g.walletId = null; });

@@ -40,7 +40,8 @@ export function formatCompact(amount) {
 
 /* ---------------- Dates ---------------- */
 export function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export function nowTime() {
@@ -87,10 +88,11 @@ export function daysUntil(iso) {
 export function monthKey(iso) { return iso.slice(0, 7); } // YYYY-MM
 
 export function startOfMonth(d = new Date()) {
-  return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().slice(0, 10);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 }
 export function endOfMonth(d = new Date()) {
-  return new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().slice(0, 10);
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+  return `${lastDay.getFullYear()}-${String(lastDay.getMonth() + 1).padStart(2, '0')}-${String(lastDay.getDate()).padStart(2, '0')}`;
 }
 export function addMonths(iso, n) {
   const d = new Date(iso + 'T00:00:00');

@@ -204,8 +204,12 @@ export function financialHealthScore(ctx = null) {
     return 1 - (late / bills.length);
   })();
 
-  const emergencyFundMonths = expense > 0 ? totalBal / expense : 1;
-  const emergencyScore = Math.min(1, emergencyFundMonths / 3);
+  let emergencyScore;
+  if (expense > 0) {
+    emergencyScore = Math.min(1, Math.max(0, (totalBal / expense) / 3));
+  } else {
+    emergencyScore = totalBal >= 0 ? 1 : 0;
+  }
 
   let score = (savingsRate * 30) + (budgetHealth * 25) + (lateBillsRatio * 20) + (emergencyScore * 20) + (negativeWallets === 0 ? 5 : 0);
   score = Math.round(Math.max(0, Math.min(100, score)));

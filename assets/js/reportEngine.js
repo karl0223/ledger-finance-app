@@ -2,7 +2,7 @@
 // REPORT ENGINE — monthly / wallet / expense / income / budget / savings reports
 // ==========================================================================
 import { getState } from './storage.js';
-import { formatMoney, formatDate, download, monthLabel } from './utilities.js';
+import { formatMoney, formatDate, download, monthLabel, escapeHtml } from './utilities.js';
 import { getWallets } from './walletEngine.js';
 import { expenseByCategory, incomeBySource, incomeVsExpenseByMonth, tagBreakdown } from './analytics.js';
 import { allBudgetSummaries } from './budgetEngine.js';
@@ -120,30 +120,30 @@ export function printableHTML(report) {
       <div><span>Net</span><strong>${formatMoney(report.net)}</strong></div></div>`;
     bodyHtml += `<table><thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Type</th><th>Amount</th></tr></thead><tbody>`;
     report.transactions.forEach(t => {
-      bodyHtml += `<tr><td>${formatDate(t.date)}</td><td>${t.title}</td><td>${t.category || '—'}</td><td>${t.type}</td><td>${formatMoney(t.amount)}</td></tr>`;
+      bodyHtml += `<tr><td>${formatDate(t.date)}</td><td>${escapeHtml(t.title)}</td><td>${escapeHtml(t.category) || '—'}</td><td>${escapeHtml(t.type)}</td><td>${formatMoney(t.amount)}</td></tr>`;
     });
     bodyHtml += `</tbody></table>`;
   } else if (report.wallets) {
     bodyHtml += `<table><thead><tr><th>Wallet</th><th>Type</th><th>Balance</th><th>Status</th></tr></thead><tbody>`;
     report.wallets.forEach(w => {
-      bodyHtml += `<tr><td>${w.name}</td><td>${w.type}</td><td>${formatMoney(w.balance)}</td><td>${w.archived ? 'Archived' : 'Active'}</td></tr>`;
+      bodyHtml += `<tr><td>${escapeHtml(w.name)}</td><td>${escapeHtml(w.type)}</td><td>${formatMoney(w.balance)}</td><td>${w.archived ? 'Archived' : 'Active'}</td></tr>`;
     });
     bodyHtml += `</tbody></table>`;
   } else if (report.categories) {
     bodyHtml += `<table><thead><tr><th>Category</th><th>Amount</th></tr></thead><tbody>`;
-    report.categories.forEach(c => { bodyHtml += `<tr><td>${c.category}</td><td>${formatMoney(c.amount)}</td></tr>`; });
+    report.categories.forEach(c => { bodyHtml += `<tr><td>${escapeHtml(c.category)}</td><td>${formatMoney(c.amount)}</td></tr>`; });
     bodyHtml += `</tbody></table>`;
   } else if (report.sources) {
     bodyHtml += `<table><thead><tr><th>Source</th><th>Amount</th></tr></thead><tbody>`;
-    report.sources.forEach(c => { bodyHtml += `<tr><td>${c.category}</td><td>${formatMoney(c.amount)}</td></tr>`; });
+    report.sources.forEach(c => { bodyHtml += `<tr><td>${escapeHtml(c.category)}</td><td>${formatMoney(c.amount)}</td></tr>`; });
     bodyHtml += `</tbody></table>`;
   } else if (report.budgets) {
     bodyHtml += `<table><thead><tr><th>Budget</th><th>Allocated</th><th>Spent</th><th>Remaining</th></tr></thead><tbody>`;
-    report.budgets.forEach(b => { bodyHtml += `<tr><td>${b.budget.name}</td><td>${formatMoney(b.allocated)}</td><td>${formatMoney(b.spent)}</td><td>${formatMoney(b.remaining)}</td></tr>`; });
+    report.budgets.forEach(b => { bodyHtml += `<tr><td>${escapeHtml(b.budget.name)}</td><td>${formatMoney(b.allocated)}</td><td>${formatMoney(b.spent)}</td><td>${formatMoney(b.remaining)}</td></tr>`; });
     bodyHtml += `</tbody></table>`;
   } else if (report.goals) {
     bodyHtml += `<table><thead><tr><th>Goal</th><th>Target</th><th>Current</th><th>Progress</th></tr></thead><tbody>`;
-    report.goals.forEach(g => { bodyHtml += `<tr><td>${g.goal.name}</td><td>${formatMoney(g.goal.target)}</td><td>${formatMoney(g.goal.current)}</td><td>${g.progress}%</td></tr>`; });
+    report.goals.forEach(g => { bodyHtml += `<tr><td>${escapeHtml(g.goal.name)}</td><td>${formatMoney(g.goal.target)}</td><td>${formatMoney(g.goal.current)}</td><td>${g.progress}%</td></tr>`; });
     bodyHtml += `</tbody></table>`;
   }
 
